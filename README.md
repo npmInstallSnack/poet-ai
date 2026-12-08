@@ -15,6 +15,10 @@ ovid > Two things: a poem and a mistake. ...
 
 ## Quick start (macOS, PyCharm terminal)
 
+> **Use Python 3.12 (or 3.11/3.13), not 3.14.** Brand-new Python versions often have no prebuilt wheels for
+> `torch`/`tokenizers`, so pip tries to compile them and fails. `brew install python@3.12`, then make the venv with
+> `/opt/homebrew/bin/python3.12 -m venv .venv` (or `brew install uv && uv venv --python 3.12`).
+
 ```bash
 python3 -m venv .venv && source .venv/bin/activate     # PyCharm can do this for you too
 pip install -r requirements.txt                         # torch, tokenizers, numpy

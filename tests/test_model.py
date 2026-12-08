@@ -1,4 +1,4 @@
-"""Run with:  python -m pytest tests   (or just  python tests/test_model.py)"""
+"""Run from the repo root with:  python -m pytest tests   (or  PYTHONPATH=. python tests/test_model.py)"""
 import torch
 
 from ovid.model import GPT, GPTConfig

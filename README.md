@@ -1,0 +1,124 @@
+# 🏛️ Ovid-GPT
+
+A small GPT, written and trained **from scratch** (PyTorch, no pretrained weights), that tries to talk like
+Publius Ovidius Naso. It runs entirely on your own machine: no servers, no API keys, and everything works in the terminal.
+
+```
+you  > Why were you exiled?
+ovid > Two things: a poem and a mistake. ...
+```
+
+> **Honest expectations.** Ovid's complete surviving work is only ~1.3 M tokens. A model trained from scratch on
+> that (plus dictionaries and general English) learns his *voice, vocabulary and the facts we hand-wrote for it*,
+> not how to reason. It will sound Ovidian and answer the questions it was taught; off the beaten path it will
+> babble charmingly. That's the nature of the experiment 🎭. Bigger presets and longer training = better babble.
+
+## Quick start (macOS, PyCharm terminal)
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate     # PyCharm can do this for you too
+pip install -r requirements.txt                         # torch, tokenizers, numpy
+
+python -m ovid download      # ~100 MB of public-domain / open texts -> data/raw/
+python -m ovid prepare       # clean, build tokenizer, encode (≈15 s)
+python -m ovid train --preset small      # stage 1 (pretrain) then stage 2 (chat)
+python -m ovid chat          # talk to him!
+```
+
+Or everything in one go: `python -m ovid all --preset small`.
+
+PyCharm run configuration: *Module name* `ovid`, *Parameters* `train --preset small`, working directory = the repo root.
+
+### Presets and rough timings
+
+| preset | params | context | good for | rough time on an Apple-silicon GPU (MPS) |
+|---|---|---|---|---|
+| `tiny`   | 1.3 M  | 256 | smoke test, CPU-only machines | minutes |
+| `small`  | 12 M   | 512 | **MacBook Air M3 (8 GB)** | ~1 h for the default 4000 + 1500 steps |
+| `medium` | 34 M   | 512 | **Mac mini M5 Pro (48 GB)** | a couple of hours |
+| `large`  | 91 M   | 512 | the Mac mini, overnight (watch the val loss: the data is small) | many hours |
+
+Training is **time-boxed on request**: `--max-minutes 60` stops cleanly after an hour and stretches the
+learning-rate schedule to fit. Checkpoints land in `checkpoints/` (best-by-validation and `.last.pt`);
+`--resume` continues an interrupted run. The device is picked automatically (CUDA > MPS > CPU).
+
+```bash
+python -m ovid train --preset small --stage pretrain --max-minutes 45     # just stage 1
+python -m ovid train --preset small --stage sft                           # just stage 2
+python -m ovid train --preset medium --pretrain-steps 8000 --batch-size 32
+```
+
+### Chatting
+
+`python -m ovid chat` — inside the chat: `/temp 0.5` (more focused) … `/temp 1.0` (wilder), `/memory 1`
+(remember the last exchange), `/raw` (continue any text, e.g. `<|latin|>Amores 1.1`), `/reset`, `/help`, `/quit`.
+One-shot: `python -m ovid chat --once "Who was Daphne?"`.
+Raw verse from the stage-1 model: `python -m ovid sample --prompt "<|latin|>Tristia 4.10\n" --count 3`.
+
+## What it is trained on
+
+**Stage 1: pre-training**, a weighted mix (every training batch draws from these in fixed proportions):
+
+| source | what | licence |
+|---|---|---|
+| Ovid, Latin | all ten works in the Perseus editions: *Amores, Heroides, Medicamina, Ars Amatoria, Remedia, Metamorphoses, Fasti, Tristia, Epistulae ex Ponto, Ibis* | CC BY-SA, Perseus Digital Library |
+| Ovid, English | Perseus translations of *Amores, Heroides, Medicamina, Ars, Remedia* and **two** *Metamorphoses* (Brookes More; Arthur Golding 1567) | CC BY-SA, Perseus |
+| Latin ↔ English pairs | passages aligned using Perseus's line/“card” markers (~140) | derived |
+| Whitaker's WORDS | Latin–English dictionary (~34 k headwords rebuilt from stems) | free for any use |
+| Webster's 1913 | English dictionary, words used by Ovid's translators first | public domain |
+| Smith's *Dictionary of Greek & Roman Biography and Mythology* | only entries for names that occur in the Ovid translations | CC BY-SA, Perseus |
+| Allen & Greenough | Latin grammar | CC BY-SA, Perseus |
+| NLTK Gutenberg sample | Milton, Shakespeare, Whitman, Blake, KJV Bible, Austen, … (English fluency & the mythic register) | public domain |
+| `persona.jsonl` answers | first-person Ovid text (see below) | mine |
+
+**Stage 2: chat fine-tuning** (loss only on Ovid's answers):
+
+| category | examples | source |
+|---|---|---|
+| `persona` | ~840 | **hand-written** first-person Q&A in `data/handwritten/persona.jsonl`: biography, family, exile, the works, 35 myths, famous lines. Facts follow Ovid's own *Tristia* 4.10 and the standard sources |
+| `recite` | ~250 | "Recite the opening of *Tristia* 1.3" → the real Latin lines |
+| `translate` | a few | short aligned Latin→English passages |
+| `latin_dict` | ~3,500 | "What does *amo* mean?" / "Latin for *king*?" from Whitaker's |
+| `myth` | ~500 | "Who was Daphne?" from Smith's dictionary |
+| `english` | ~1,400 | "What does *wrath* mean?" from Webster's |
+| `general` | ~6,000 | short instructions from Stanford Alpaca (CC BY-NC) so he can chat about ordinary things |
+
+Open `data/processed/text/*.txt` after `prepare` to read exactly what the model sees.
+
+### Known gaps
+
+* Perseus has **no English for *Tristia*, *Ex Ponto*, *Fasti* or *Ibis*** (the exile poems!). The model
+  gets their Latin and a hand-written first-person account of them, but not a translation. To add one, either
+  `python -m ovid download --gutenberg` (best effort: looks up Ovid translations through the Gutendex API) or drop any
+  `.txt` file into `data/extra_texts/` and re-run `prepare`. It joins the mix automatically.
+* *Heroides* English is prose with approximate card boundaries, so it isn't used for aligned pairs.
+* The translations are old verse (Dryden, Golding, ...). Expect "thou" and "ye".
+
+## How it works (read the code, it's short)
+
+```
+ovid/download.py   fetch sources            ovid/model.py      the GPT (RoPE, RMSNorm, SwiGLU, KV cache)
+ovid/corpus.py     parse Perseus TEI-XML,   ovid/train.py      both stages, time budget, previews
+                   dictionaries, align      ovid/chat.py       terminal chat + raw sampling
+ovid/sft_data.py   build the Q&A examples   ovid/tokenizer.py  byte-level BPE trained on our corpus
+ovid/prepare.py    tokenize + write bins    tests/             KV-cache == full forward, causality
+```
+
+Special tokens tell the model what kind of text it's reading: `<|latin|>`, `<|english|>`, `<|pair|>`, `<|dict|>`,
+`<|myth|>`, `<|grammar|>`, `<|book|>`, and for chat `<|user|> … <|ovid|> … <|end|>`.
+
+## Ideas for later
+
+* a UI (the chat loop in `chat.py` is a single function to wrap);
+* retrieval over the poems so answers can cite line numbers;
+* more translations in `data/extra_texts/`; more hand-written Q&A in `persona.jsonl` (one JSON object per line:
+  `{"q": ["variant 1", "variant 2"], "a": "answer"}`) — this is the highest-leverage file in the project;
+* an elegiac-couplet scansion check as a "does this line scan?" filter on generated Latin.
+
+## Credits
+
+Latin texts, English translations, Smith's dictionary and Allen & Greenough: *Perseus Digital Library*, Tufts
+University (http://www.perseus.tufts.edu), CC BY-SA, via github.com/PerseusDL. Whitaker's WORDS: William Whitaker,
+as maintained at github.com/mk270/whitakers-words. Webster's 1913: github.com/matthewreagan/WebstersEnglishDictionary.
+Alpaca: Stanford CRFM (CC BY-NC 4.0). Gutenberg samples via NLTK. Downloaded data is *not* committed; it is fetched
+on your machine.

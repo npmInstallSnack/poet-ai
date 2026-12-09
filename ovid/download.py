@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import ssl
 import sys
 import time
 import urllib.parse
@@ -62,18 +63,34 @@ SOURCES += [
 ]
 
 
+def _ssl_context() -> ssl.SSLContext:
+    """macOS Pythons from uv / python.org often can't find the system CA certificates
+    (SSL: CERTIFICATE_VERIFY_FAILED). `certifi` ships its own bundle, so prefer that."""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+_CTX = _ssl_context()
+
+
 def fetch(url: str, dest: Path, retries: int = 3) -> bool:
     dest.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(1, retries + 1):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "ovid-gpt-hobby/0.1"})
-            with urllib.request.urlopen(req, timeout=120) as r, open(dest.with_suffix(dest.suffix + ".part"), "wb") as f:
+            with urllib.request.urlopen(req, timeout=120, context=_CTX) as r, open(dest.with_suffix(dest.suffix + ".part"), "wb") as f:
                 while chunk := r.read(1 << 20):
                     f.write(chunk)
             dest.with_suffix(dest.suffix + ".part").replace(dest)
             return True
         except Exception as e:  # noqa: BLE001
             print(f"    attempt {attempt}/{retries} failed: {e}")
+            if "CERTIFICATE_VERIFY_FAILED" in str(e):
+                print("    -> certificate problem: run  pip install certifi  and try again "
+                      "(or, with a python.org install, run 'Install Certificates.command').")
             time.sleep(2 * attempt)
     return False
 
@@ -88,7 +105,7 @@ def fetch_gutenberg_ovid() -> int:
     for query in ("ovid", "ovidius naso", "ovid tristia", "ovid fasti", "ovid heroides", "ovid metamorphoses"):
         url = "https://gutendex.com/books/?languages=en&search=" + urllib.parse.quote(query)
         try:
-            with urllib.request.urlopen(url, timeout=60) as r:
+            with urllib.request.urlopen(url, timeout=60, context=_CTX) as r:
                 data = json.load(r)
         except Exception as e:  # noqa: BLE001
             print(f"  gutendex query {query!r} failed: {e}")

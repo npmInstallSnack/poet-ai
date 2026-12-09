@@ -29,7 +29,7 @@ from .paths import HANDWRITTEN
 
 
 class Ex(NamedTuple):
-    turns: list[tuple[str, str]]
+    turns: list[tuple]                  # (user, ovid)  or  (user, ovid, library_note)
     group: str | None = None            # examples sharing a group are split train/val together
 
 

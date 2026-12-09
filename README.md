@@ -118,6 +118,44 @@ Raw verse from the stage-1 model: `python -m ovid sample --prompt "<|latin|>Tris
 The v1 chat stage (135 answers + 6,000 Alpaca instructions) made a lookup table with a modern-assistant voice;
 that is why random input produced encyclopedia fragments.
 
+### The library: Ovid looks things up
+
+The model is small, so it does not try to *remember* facts; it learns to **look them up and quote them**:
+
+```
+you  > Why does the Fasti stop at June?
+ovid > From my notes: The Fasti, my poem on the Roman calendar, was planned for twelve books ... Only six survive...
+       [library: Why the Fasti stops at June]
+you  > Do you have lines about a storm at sea?
+ovid > In Tristia 1.2, lines 17-20 I wrote: ...   [library: Tristia 1.2, lines 17-20]
+```
+
+| in the library | where it comes from |
+|---|---|
+| ~15,000 passages of Ovid's **Latin and English**, each with its citation (work, book.poem, line range) | the Perseus texts, cut into 4-6 line passages. English questions find Latin passages through Whitaker's dictionary glosses |
+| ~250 **myth entries** | Smith's dictionary, names that occur in Ovid |
+| **stats** (lines per work, share written in exile...) | *computed* from the corpus, never typed |
+| **your writing**: facts, opinions, essays | `data/library/*.txt`, see `data/library/README.md`. **No retraining needed**: edit, save, chat |
+
+How it works: your question is searched with BM25 (`ovid/library.py`, pure Python). If a passage matches well, it is put in
+front of the question as a note, `<|myth|> note <|user|> question <|ovid|>`, and the chat model, which was fine-tuned
+(`ovid/rag_data.py`) to *copy from the note and keep the citation*, answers from it. If nothing matches, or the match is
+weak, he answers from memory as before. Questions the hand-written persona already answers well ("Were you exiled?") are
+not hijacked by the library.
+
+```bash
+python -m ovid chat --preset medium     # the library is on by default
+#   /why      what was found for the last question, with its score and matched words
+#   /find storm at sea     search the library yourself
+#   /library off           compare: Ovid from memory only
+python -m ovid library search "winter at sea"     # test retrieval without the model
+python -m ovid library eval --preset medium       # the experiment: library on vs off, on entries never trained on
+```
+
+`retrain` holds out 10% of the library (`--library-holdout`), so `library eval` can show, with numbers, whether Ovid
+uses notes he has **never seen in training**: retrieval hit rate, how much of the note's content appears in the answer,
+and (for poems) whether the citation is right.
+
 ### Retrain only the chat stage (fast)
 
 ```bash
@@ -149,7 +187,8 @@ ovid/corpus.py     parse Perseus TEI-XML,   ovid/train.py      both stages, time
                    dictionaries, align      ovid/chat.py       terminal chat + raw sampling
 ovid/sft_data.py   assemble the chat data   ovid/tokenizer.py  byte-level BPE trained on our corpus
 ovid/convo.py      conversation grammar,   ovid/retrain.py    one command to redo the chat stage
-                   threads, dialogue
+                   threads, dialogue       ovid/library.py    BM25 library: poems, myths, stats, your notes
+ovid/rag_data.py   copy-from-note examples ovid/ask.py        the prompt format shared by chat, training, eval
 ovid/prepare.py    tokenize + write bins    tests/             KV-cache == full forward, causality
 ```
 

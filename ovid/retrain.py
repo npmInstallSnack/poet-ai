@@ -5,8 +5,8 @@
     python -m ovid retrain --from-sft            # keep going from the current chat model instead of starting fresh
 
 What it does:
-  1. rebuilds only the chat data (ovid/convo.py: conversational grammar, threads, real dialogue ...);
-     the tokenizer and the big pre-training files are NOT touched
+  1. rebuilds only the chat data (ovid/convo.py: conversational grammar, threads, real dialogue ...) and the library
+     examples (ovid/rag_data.py: answering from a note); the tokenizer and the big pre-training files are NOT touched
   2. backs up your current checkpoints/<preset>_sft.pt  ->  <preset>_sft_prev.pt
   3. fine-tunes from checkpoints/<preset>_pretrain.pt (the pre-trained model: all the Ovid it has read stays)
   4. prints a short test conversation
@@ -19,10 +19,11 @@ import time
 
 import torch
 
+from . import ask
 from . import prepare
 from . import tokenizer as T
 from .paths import CKPT, PROCESSED
-from .train import _reply, load_ckpt, pick_device
+from .train import load_ckpt, pick_device
 from . import train as trainmod
 
 DEMO = [
@@ -32,20 +33,28 @@ DEMO = [
     ["asdkjfhsd"],
     ["What is pizza?"],
     ["Hello", "Who are you?", "Thanks!"],
+    ["Do you have lines about a storm at sea?"],
+    ["Why does the Fasti stop at June?"],
+    ["How much of your poetry was written in exile?"],
+    ["Who was Hector?"],
 ]
 
 
-def run_demo(ckpt, device) -> None:
+def run_demo(ckpt, device, use_library: bool = True) -> None:
+    from . import library
     model, _ = load_ckpt(ckpt, device)
     model.eval()
     tok = T.load_tokenizer(PROCESSED / "tokenizer.json")
-    print("\n=== demo conversations (temperature 0.7) ===")
+    lib = library.load() if use_library else None
+    print("\n=== demo conversations (temperature 0.5) ===")
     for conv in DEMO:
-        ctx = ""
+        hist = []
         for q in conv:
-            a = _reply(model, tok, device, f"{ctx}<|user|>{q}<|ovid|>", 160)
-            ctx += f"<|user|>{q}<|ovid|>{a}<|end|>"
-            print(f"you  > {q}\novid > {a}")
+            prompt, hit = ask.make_prompt(hist, q, lib, tok, model.cfg.block_size, 200)
+            a = ask.reply(model, tok, device, prompt, 200, 0.35 if hit else 0.5,
+                          repetition_penalty=1.0)
+            hist.append((q, a, hit.entry.note() if hit else None))
+            print(f"you  > {q}\novid > {a}" + (f"\n       [library: {hit.entry.head}]" if hit else ""))
         print()
 
 
@@ -65,6 +74,10 @@ def main(argv: list[str] | None = None) -> None:
                     help="hold out this fraction of answers/dialogues for an honest validation score (e.g. 0.1)")
     ap.add_argument("--seed", type=int, default=1337)
     ap.add_argument("--no-demo", action="store_true")
+    ap.add_argument("--no-library", action="store_true",
+                    help="skip the retrieval examples (the chat model then cannot use library notes)")
+    ap.add_argument("--library-holdout", type=float, default=0.1,
+                    help="share of library entries never trained on, kept for `library eval`")
     args = ap.parse_args(argv)
 
     pre = CKPT / f"{args.preset}_pretrain.pt"
@@ -75,7 +88,8 @@ def main(argv: list[str] | None = None) -> None:
     init = sft if (args.from_sft and sft.exists()) else pre
 
     if not args.skip_prepare:
-        prepare.main(["--sft-only", "--seed", str(args.seed), "--sft-holdout", str(args.holdout)])
+        prepare.main(["--sft-only", "--seed", str(args.seed), "--sft-holdout", str(args.holdout)]
+                     + ([] if args.no_library else ["--library", "--library-holdout", str(args.library_holdout)]))
 
     if sft.exists():
         prev = CKPT / f"{args.preset}_sft_prev.pt"
@@ -92,7 +106,7 @@ def main(argv: list[str] | None = None) -> None:
     trainmod.main(targs)
     print(f"\nchat training took {(time.time() - t0) / 60:.1f} min")
     if not args.no_demo:
-        run_demo(sft, pick_device(args.device))
+        run_demo(sft, pick_device(args.device), not args.no_library)
     print(f"Talk to it:  python -m ovid chat --preset {args.preset}")
 
 

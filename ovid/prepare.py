@@ -124,11 +124,16 @@ def build_sources(rng: random.Random):
     return src, ovid
 
 
+DEFAULT_SFT_WEIGHTS_RAG = {**{k: round(v * 0.77, 4) for k, v in DEFAULT_SFT_WEIGHTS.items()},
+                           "rag_poem": 0.10, "rag_notes": 0.08, "rag_ignore": 0.05}
+
+
 def _dump_text(sft_text) -> None:
     (PROCESSED / "text").mkdir(parents=True, exist_ok=True)
     for name, ex in sft_text.items():
         (PROCESSED / "text" / f"sft_{name}.txt").write_text(
-            "\n\n".join("\n".join(f"Q: {q}\nA: {a}" for q, a in e.turns) for e in ex), encoding="utf8")
+            "\n\n".join("\n".join((f"NOTE: {t[2]}\n" if len(t) > 2 and t[2] else "") + f"Q: {t[0]}\nA: {t[1]}"
+                                   for t in e.turns) for e in ex), encoding="utf8")
         print(f"    sft/{name:10s} {len(ex):7d} examples")
 
 
@@ -139,15 +144,19 @@ def encode_sft(sft_text, tok, block_size: int, val_frac: float, holdout: float, 
     sft: dict[str, dict[str, list]] = {}
     for cat, ex in sft_text.items():
         rows, groups = [], []
-        qs = tok.encode_batch([q for e in ex for q, _ in e.turns])
-        as_ = tok.encode_batch([a for e in ex for _, a in e.turns])
+        qs = tok.encode_batch([t[0] for e in ex for t in e.turns])
+        as_ = tok.encode_batch([t[1] for e in ex for t in e.turns])
+        ns = tok.encode_batch([(t[2] if len(t) > 2 and t[2] else "") for e in ex for t in e.turns])
         k = 0
         for e in ex:
             ids: list[int] = []
             mask: list[int] = []
             for _ in e.turns:
-                q, a = qs[k].ids, as_[k].ids
+                q, a, n = qs[k].ids, as_[k].ids, ns[k].ids
                 k += 1
+                if n:                                   # a library note in front of the question: context only
+                    ids += [T.MYTH] + n
+                    mask += [0] * (len(n) + 1)
                 ids += [T.USER] + q + [T.OVID]
                 mask += [0] * (len(q) + 2)
                 ids += a + [T.END]
@@ -182,13 +191,19 @@ def prepare_sft_only(args) -> None:
     print("building chat data (conversations, grammar, threads, dialogue) ...")
     ovid = C.load_ovid()
     sft_text = sft_data.build_all(ovid, args.seed)
+    weights = DEFAULT_SFT_WEIGHTS
+    if args.library:
+        from . import rag_data
+        print("building the library and its copy-from-notes examples ...")
+        sft_text.update(rag_data.build_rag(sft_text, rng, holdout=args.library_holdout))
+        weights = DEFAULT_SFT_WEIGHTS_RAG
     _dump_text(sft_text)
     tok = T.load_tokenizer(tok_path)
     print("encoding ...")
     sft = encode_sft(sft_text, tok, args.block_size, args.val_frac, args.sft_holdout, rng)
     torch.save(sft, PROCESSED / "sft.pt")
     meta = json.loads(meta_path.read_text())
-    meta["sft_weights"] = DEFAULT_SFT_WEIGHTS
+    meta["sft_weights"] = weights
     meta["block_size_sft"] = args.block_size
     meta_path.write_text(json.dumps(meta, indent=2))
     print(f"chat data ready in {time.time() - t0:.0f}s")
@@ -202,6 +217,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--seed", type=int, default=1337)
     ap.add_argument("--sft-only", action="store_true",
                     help="rebuild only the chat data (fast; tokenizer and pre-training files are left alone)")
+    ap.add_argument("--library", action="store_true",
+                    help="with --sft-only: also build the retrieval examples (note in front of the question)")
+    ap.add_argument("--library-holdout", type=float, default=0.1,
+                    help="share of library entries never used for training (for `library eval`)")
     ap.add_argument("--sft-holdout", type=float, default=0.0,
                     help="hold out this fraction of chat *groups* (answers / dialogues) for an honest validation score")
     ap.add_argument("--new-tokenizer", action="store_true",
@@ -229,9 +248,9 @@ def main(argv: list[str] | None = None) -> None:
             yield from docs
         for ex in sft_text.values():
             for e in ex:
-                for q, a in e.turns:
-                    yield q
-                    yield a
+                for t in e.turns:
+                    yield t[0]
+                    yield t[1]
     if tok_path.exists() and not args.new_tokenizer:
         print("2/5 reusing the existing tokenizer (so old checkpoints stay valid; --new-tokenizer to retrain)")
         tok = T.load_tokenizer(tok_path)

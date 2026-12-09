@@ -1,0 +1,161 @@
+"""Training examples that teach the chat model to answer *from a library note*.
+
+The model never has to memorise the library (that is the whole point: add essays later, no retraining).  It has to
+learn one skill: when a note is in front of the question, copy from it, with the citation, and when the note is
+irrelevant, ignore it.  So the examples are built with the *real* retriever, exactly as chat will use it:
+
+  rag_poem    "Do you have lines about a storm at sea?"  + note = the retrieved passage  ->  quote it with its citation
+  rag_notes   "Who was Hector?" / "Why does the Fasti stop at June?" + note               ->  say what the note says
+  rag_ignore  ordinary questions where the retriever fired on something unrelated, or a distractor was added
+              -> answer normally, as if the note were not there
+
+A slice of entries is held out (never used as a training note, never retrievable while building examples); `python -m
+ovid library eval` then tests the model on those, with the library on and off.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+import re
+
+from . import library as L
+from .convo import Ex
+from .library import Entry, Library
+
+
+def is_held_out(entry_id: str, frac: float) -> bool:
+    h = int(hashlib.md5(entry_id.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+    return h < frac
+
+
+# ------------------------------------------------------------------------------------------
+# answers: extractive and in voice
+# ------------------------------------------------------------------------------------------
+def answer_for(e: Entry, rng: random.Random) -> str:
+    c = e.cite.replace(" (English translation)", "").replace(" (Latin and English)", "")
+    if e.kind == "poem_lat":
+        return rng.choice(["In {c} I wrote:\n{b}", "These lines are from {c}:\n{b}", "{c}:\n{b}\nThose are my own words.",
+                           "I remember these lines of mine, from {c}:\n{b}"]).format(c=c, b=e.lat)
+    if e.kind == "poem_eng":
+        return rng.choice(["In {c} I wrote, in English dress:\n{b}", "From {c}, in translation:\n{b}",
+                           "Here is a passage from {c}, in English:\n{b}"]).format(c=c, b=e.eng)
+    if e.kind == "poem_pair":
+        return rng.choice(["{c}:\n{lat}\nIn English: {eng}", "I wrote, in {c}:\n{lat}\nIn English: {eng}"]).format(
+            c=c, lat=e.lat, eng=e.eng)
+    if e.kind == "myth":
+        return rng.choice(["", "", "I know that name. ", "Ah, that one. "]) + e.text
+    if e.kind == "opinion":
+        return rng.choice(["On that I have this view: ", "Here is the view on record: ", ""]) + e.text
+    return rng.choice(["", "", "From my notes: ", "Here is what I have: "]) + e.text
+
+
+# ------------------------------------------------------------------------------------------
+# questions generated from an entry
+# ------------------------------------------------------------------------------------------
+_WORDS = re.compile(r"[A-Za-z]{4,}")
+
+
+def _telling_words(lib: Library, text: str, k: int = 3) -> list[str]:
+    """The k rarest ordinary words of a passage, as they are spelled in it."""
+    seen = {}
+    for w in _WORDS.findall(text):
+        t = L.stem(w.lower())
+        if t in lib.df and t not in L._STOP and t not in L._ASK:
+            seen.setdefault(t, w.lower())
+    ranked = sorted(seen, key=lambda t: -lib.idf(t))
+    return [seen[t] for t in ranked[:k]]
+
+
+_POEM_Q = ["Do you have lines about {a} and {b}?", "What did you write about {a} and {b}?", "Quote your lines on {a} and {b}.",
+           "Where do you mention {a} and {b}?", "Recite something about {a} and {b}.", "Is there a passage with {a} and {b}?",
+           "Show me a passage about {a} and {b}.", "Tell me what you wrote about {a} and {b}."]
+_LAT_Q = ['Where do you use the words "{a}" and "{b}"?', 'Quote the lines with "{a}" and "{b}".',
+          'Which lines of yours have "{a}" and "{b}"?']
+
+
+def questions_for(lib: Library, e: Entry, rng: random.Random, n: int = 1) -> list[str]:
+    if e.kind in ("poem_eng", "poem_pair"):
+        w = _telling_words(lib, e.eng)
+        if len(w) >= 2:
+            return [rng.choice(_POEM_Q).format(a=w[0], b=w[1]) for _ in range(n)]
+        return []
+    if e.kind == "poem_lat":
+        out = []
+        g = _telling_words(lib, e.gloss, 6)                       # English words from the gloss ...
+        if len(g) >= 2 and rng.random() < 0.6:
+            a, b = rng.sample(g, 2)
+            out.append(rng.choice(_POEM_Q).format(a=a, b=b))
+        lw = _telling_words(lib, e.lat, 3)                         # ... or the Latin words themselves
+        if len(lw) >= 2:
+            out.append(rng.choice(_LAT_Q).format(a=lw[0], b=lw[1]))
+        return out[:n] if out else []
+    t = e.title
+    qs = list(e.q)
+    if e.kind == "myth":
+        qs += [f"Who was {t}?", f"Tell me about {t}.", f"What do you know of {t}?"]
+    elif t.rstrip().endswith("?"):
+        qs.append(t)
+    else:
+        low = t[0].lower() + t[1:]
+        qs += [f"Tell me about {low}.", f"What do you know about {low}?", f"{t}?"]
+        if e.kind == "opinion":
+            qs += [f"What do you think about {low}?", f"What is your view on {low}?"]
+    for tag in e.tags[:3]:
+        qs.append(rng.choice([f"What can you tell me about {tag}?", f"What do you say about {tag}?"]))
+    rng.shuffle(qs)
+    return qs[:max(n, 1)] if n else qs
+
+
+# ------------------------------------------------------------------------------------------
+def build_rag(base: dict[str, list[Ex]], rng: random.Random, holdout: float = 0.1, n_poem: int = 1800,
+              n_ignore: int = 1400, lib: Library | None = None) -> dict[str, list[Ex]]:
+    lib = lib or L.load(rebuild=True)
+    held = {e.id for e in lib.entries if is_held_out(e.id, holdout)} if holdout > 0 else set()
+    L.HOLDOUT_FILE.write_text(json.dumps(sorted(held)), encoding="utf8")
+    poems = [e for e in lib.entries if e.kind.startswith("poem") and e.id not in held]
+    notes = [e for e in lib.entries if not e.kind.startswith("poem") and e.id not in held]
+    openers = [ex.turns[0] for ex in base.get("persona", []) if ex.turns[0][0].lower().startswith(("hello", "hi", "who are you", "how are you"))]
+    out: dict[str, list[Ex]] = {"rag_poem": [], "rag_notes": [], "rag_ignore": []}
+
+    def add(cat: str, q: str, e_for_answer: Entry, hit: L.Hit | None = None) -> None:
+        hit = hit or lib.retrieve(q, exclude=held)
+        if not hit:
+            return
+        turn = (q, answer_for(hit.entry, rng), hit.entry.note())
+        turns = [turn]
+        if openers and rng.random() < 0.25:                    # sometimes mid-conversation
+            turns = [rng.choice(openers)[:2], turn]
+        out[cat].append(Ex(turns, f"rag:{hit.entry.id}"))
+
+    rng.shuffle(poems)
+    for e in poems[:n_poem]:
+        for q in questions_for(lib, e, rng, 1):
+            add("rag_poem", q, e)
+    for e in notes:                                            # your notes, myths, stats: several phrasings each
+        for q in questions_for(lib, e, rng, 0)[:6]:
+            for _ in range(2 if not e.kind == "myth" else 1):
+                add("rag_notes", q, e)
+
+    # --- negatives: the retriever fired (or a distractor is present) but the note does not answer the question
+    pool = [ex for cat in ("persona", "threads", "dialogue", "offtopic", "confused", "latin_dict", "english", "recite")
+            for ex in base.get(cat, [])]
+    rng.shuffle(pool)
+    spurious = 0
+    for ex in pool:
+        t = ex.turns[0]
+        hit = lib.retrieve(t[0], exclude=held)
+        if hit and hit.entry.kind.startswith("poem") or (hit and hit.entry.kind == "myth"):
+            out["rag_ignore"].append(Ex([(t[0], t[1], hit.entry.note())] + list(ex.turns[1:]), f"ign:{ex.group}"))
+            spurious += 1
+        if spurious >= n_ignore // 2:
+            break
+    unrelated = [e for e in poems + [x for x in notes if x.kind == "myth"]]
+    for ex in pool[: n_ignore]:
+        t = ex.turns[0]
+        if len(t) > 2 or not unrelated:
+            continue
+        d = rng.choice(unrelated)
+        if t[0] and not set(L.terms(t[0], query=True)) & set(L.terms(d.body)):       # really unrelated
+            out["rag_ignore"].append(Ex([(t[0], t[1], d.note())] + list(ex.turns[1:]), f"dis:{ex.group}"))
+    return out

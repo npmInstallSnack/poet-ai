@@ -52,6 +52,31 @@ python -m ovid train --preset small --stage sft                           # just
 python -m ovid train --preset medium --pretrain-steps 8000 --batch-size 32
 ```
 
+### Going faster (experimental flags)
+
+```bash
+# half-precision matmuls: often much faster on Apple GPUs / CUDA (falls back to fp32 if unsupported)
+python -m ovid train --preset medium --precision bf16
+
+# K parallel replicas that average their weights every N steps ("local SGD")
+python -m ovid train --preset medium --replicas 3 --sync-every 50
+```
+
+**Benchmark before trusting either.** Run each for a minute and compare the `k tok/s` column (with `--replicas` it
+reports the *aggregate over all replicas*, so it is directly comparable to a single run):
+
+```bash
+python -m ovid train --preset medium --stage pretrain --steps 100 --log-every 25 --eval-every 1000                 # baseline
+python -m ovid train --preset medium --stage pretrain --steps 100 --log-every 25 --eval-every 1000 --precision bf16
+python -m ovid train --preset medium --stage pretrain --steps 100 --log-every 25 --eval-every 1000 --replicas 2 --sync-every 25
+```
+
+Notes on `--replicas`: on a single GPU it cannot add compute, it only fills GPU time one process leaves idle,
+so the speedup depends on how overhead-bound your run is. Averaging every `--sync-every` steps is not the same as one
+big batch: keep it modest (20-100), and compare **validation loss against wall-clock time**, not just tokens/s.
+By default Adam's moment estimates are averaged along with the weights (`--avg-params-only` keeps them per-replica).
+`--debug-sync` prints a weight checksum per replica after each sync (they must match).
+
 ### Chatting
 
 `python -m ovid chat` — inside the chat: `/temp 0.5` (more focused) … `/temp 1.0` (wilder), `/memory 1`

@@ -79,8 +79,8 @@ By default Adam's moment estimates are averaged along with the weights (`--avg-p
 
 ### Chatting
 
-`python -m ovid chat` — inside the chat: `/temp 0.5` (more focused) … `/temp 1.0` (wilder), `/memory 1`
-(remember the last exchange), `/raw` (continue any text, e.g. `<|latin|>Amores 1.1`), `/reset`, `/help`, `/quit`.
+`python -m ovid chat` — inside the chat: `/temp 0.5` (more focused) … `/temp 1.0` (wilder), `/memory 6`
+(how many earlier exchanges he remembers; the default is 6), `/raw` (continue any text, e.g. `<|latin|>Amores 1.1`), `/reset`, `/help`, `/quit`.
 One-shot: `python -m ovid chat --once "Who was Daphne?"`.
 Raw verse from the stage-1 model: `python -m ovid sample --prompt "<|latin|>Tristia 4.10\n" --count 3`.
 
@@ -100,17 +100,35 @@ Raw verse from the stage-1 model: `python -m ovid sample --prompt "<|latin|>Tris
 | NLTK Gutenberg sample | Milton, Shakespeare, Whitman, Blake, KJV Bible, Austen, … (English fluency & the mythic register) | public domain |
 | `persona.jsonl` answers | first-person Ovid text (see below) | mine |
 
-**Stage 2: chat fine-tuning** (loss only on Ovid's answers):
+**Stage 2: chat fine-tuning ("SFT v2": conversation and grammar, not lookup).** Loss only on Ovid's turns, in
+`<|user|> … <|ovid|> … <|end|>` format, multi-turn when the example has several turns:
 
-| category | examples | source |
+| category | share | what it teaches |
 |---|---|---|
-| `persona` | ~840 | **hand-written** first-person Q&A in `data/handwritten/persona.jsonl`: biography, family, exile, the works, 35 myths, famous lines. Facts follow Ovid's own *Tristia* 4.10 and the standard sources |
-| `recite` | ~250 | "Recite the opening of *Tristia* 1.3" → the real Latin lines |
-| `translate` | a few | short aligned Latin→English passages |
-| `latin_dict` | ~3,500 | "What does *amo* mean?" / "Latin for *king*?" from Whitaker's |
-| `myth` | ~500 | "Who was Daphne?" from Smith's dictionary |
-| `english` | ~1,400 | "What does *wrath* mean?" from Webster's |
-| `general` | ~6,000 | short instructions from Stanford Alpaca (CC BY-NC) so he can chat about ordinary things |
+| `persona` | 20% | the hand-written facts (`data/handwritten/persona.jsonl`), answered like a person: a yes/no question gets a matching short answer first (*"Were you exiled?" → "Yes, I was. Technically relegation, not exile..."*). The grammar engine in `ovid/convo.py` (`answer_lead`) builds it: *were→was, did→did, you→I, Augustus→he, yes/no from `yesno.json`* |
+| `threads` | 14% | multi-turn skeletons (`threads.json`): *"Were you exiled?" → "Why?" → "Where to?" → "Was it cold?"* so he uses what was just said |
+| `dialogue` | 27% | ~5,000 real conversations lifted from the Gutenberg novels (Austen, Chesterton, Edgeworth…): natural short replies, pronouns, "Why?", answering a yes/no question |
+| `confused` | 5% | keyboard mash, digits, "?", "why?" with no context → Ovid says he does not follow, in character |
+| `offtopic` | 9% | pizza, phones, Minecraft, anything unknown → "that word never reached Tomis", instead of inventing an answer |
+| `recite` | 4% | "Recite the opening of *Tristia* 1.3" → the real Latin lines |
+| `latin_dict` | 8% | "What does *amo* mean?" from Whitaker's |
+| `myth` | 7% | "Who was Hector?" from Smith's dictionary, in Ovid's voice (names the persona file already covers are skipped) |
+| `english` / `translate` | 3% / 3% | Webster definitions (obsolete senses removed) / aligned passages |
+
+The v1 chat stage (135 answers + 6,000 Alpaca instructions) made a lookup table with a modern-assistant voice;
+that is why random input produced encyclopedia fragments.
+
+### Retrain only the chat stage (fast)
+
+```bash
+python -m ovid retrain --preset medium            # rebuilds chat data, fine-tunes from the pre-trained model
+python -m ovid retrain --preset medium --max-minutes 20
+python -m ovid retrain --preset medium --holdout 0.1   # honest validation: whole answers/dialogues held out
+python -m ovid retrain --from-sft                 # continue from the current chat model instead
+```
+
+It never touches the tokenizer or the pre-training files, keeps your old chat model as `<preset>_sft_prev.pt`, and
+prints a test conversation at the end. Edit `persona.jsonl`, `yesno.json` or `threads.json` and run it again.
 
 Open `data/processed/text/*.txt` after `prepare` to read exactly what the model sees.
 
@@ -129,7 +147,9 @@ Open `data/processed/text/*.txt` after `prepare` to read exactly what the model 
 ovid/download.py   fetch sources            ovid/model.py      the GPT (RoPE, RMSNorm, SwiGLU, KV cache)
 ovid/corpus.py     parse Perseus TEI-XML,   ovid/train.py      both stages, time budget, previews
                    dictionaries, align      ovid/chat.py       terminal chat + raw sampling
-ovid/sft_data.py   build the Q&A examples   ovid/tokenizer.py  byte-level BPE trained on our corpus
+ovid/sft_data.py   assemble the chat data   ovid/tokenizer.py  byte-level BPE trained on our corpus
+ovid/convo.py      conversation grammar,   ovid/retrain.py    one command to redo the chat stage
+                   threads, dialogue
 ovid/prepare.py    tokenize + write bins    tests/             KV-cache == full forward, causality
 ```
 

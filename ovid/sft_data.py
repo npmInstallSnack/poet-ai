@@ -1,13 +1,17 @@
 """Build chat (question -> Ovid answer) examples for stage-2 fine-tuning.
 
-Categories (each is a list of (question, answer) strings):
-  persona    hand-written first-person answers  (data/handwritten/persona.jsonl)
+Categories (each is a list of convo.Ex = one conversation of one or more (user, Ovid) turns):
+  persona    the handwritten facts, answered conversationally     (convo.py, data/handwritten/persona.jsonl)
+  threads    multi-turn skeletons: "Were you exiled?" -> "Why?"   (convo.py, data/handwritten/threads.json)
+  dialogue   real conversations from Gutenberg novels             (convo.py)
+  confused   gibberish / "Why?" with no context -> "I do not follow" (convo.py)
+  offtopic   modern things, unknown topics -> "that never reached Tomis" (convo.py)
   recite     "Recite the opening of Tristia 1.3"  -> real lines from the Perseus Latin
   translate  "Translate this Latin ..."          -> aligned Perseus English
   latin_dict "What does 'amo' mean?"             -> Whitaker's Words
-  myth       "Who was Daphne?"                   -> Smith's Dictionary of Mythology
+  myth       "Who was Hector?"                   -> Smith's Dictionary of Mythology (in Ovid's voice)
   english    "What does 'wrath' mean?"           -> Webster 1913
-  general    short Alpaca instructions            -> keeps him able to chat about anything
+(`general_pairs`, the Alpaca slice of v1, is no longer used: it taught a modern-assistant voice.)
 """
 from __future__ import annotations
 
@@ -16,6 +20,7 @@ import random
 import re
 from collections import Counter
 
+from . import convo as V
 from . import corpus as C
 from .paths import HANDWRITTEN
 
@@ -122,9 +127,13 @@ _HISTORICAL = re.compile(r"B\. ?C\.|A\. ?D\.|Olymp|consul|emperor|historian|orat
                          r"painter|philosopher|Athenian|Roman|Macedonia|Egypt\w* king|grammarian|rhetorician|general")
 
 
+_VOICE = ["", "", "I know that name. ", "Ah, that one. ", "Of course. "]
+
+
 def myth_pairs(ovid, rng: random.Random, n: int = 1500) -> list[tuple[str, str]]:
-    """"Who was X?" for names that occur in Ovid's English; answer = Smith's entry, trimmed."""
+    """"Who was X?" for names that occur in Ovid's English; answer = Smith's entry, trimmed, in Ovid's voice."""
     names, _ = ovid_vocab(ovid)
+    known = " ".join(q.lower() for d in V.load_persona() for q in d["q"])       # persona already covers these
     smith: dict[str, list[str]] = {}
     for head, body in C.load_smith():
         key = head.split(",")[0].split()[0].strip("'").capitalize() if head else ""
@@ -132,13 +141,13 @@ def myth_pairs(ovid, rng: random.Random, n: int = 1500) -> list[tuple[str, str]]
             smith.setdefault(key, []).append(body)
     out = []
     for name, cnt in names.most_common():
-        if cnt < 2 or name not in smith:
+        if cnt < 2 or name not in smith or re.search(rf"\b{name.lower()}\b", known):
             continue
         body = max(smith[name], key=len)                  # the fullest entry is usually the famous one
-        if len(body) < 80:
-            continue
+        if len(body) < 80 or not body[:1].islower() or body.startswith("i.e"):
+            continue                                       # Smith's headword is stripped: "one of the great ..."
         q = rng.choice(["Who was {n}?", "Tell me about {n}.", "Who is {n}?", "What do you know of {n}?"]).format(n=name)
-        out.append((q, first_sentences(body, 380)))
+        out.append((q, rng.choice(_VOICE) + f"{name}, " + first_sentences(body, 380)))
         if len(out) >= n:
             break
     return out
@@ -151,12 +160,12 @@ def _first_sense(d: str) -> str:
     return re.sub(r"\s+", " ", d).strip()
 
 
-def english_dict_pairs(ovid, rng: random.Random, n: int = 1400) -> list[tuple[str, str]]:
+def english_dict_pairs(ovid, rng: random.Random, n: int = 900) -> list[tuple[str, str]]:
     _, words = ovid_vocab(ovid)
     web = dict(C.load_webster(max_def_chars=500))
     out = []
     for w, cnt in words.most_common(6000):
-        if cnt >= 3 and w in web:
+        if cnt >= 3 and w in web and not re.search(r"\[(?:Obs|R|Archaic)|Chaucer|Shak|Piers", web[w][:300]):
             q = rng.choice(["What does '{w}' mean?", "Define {w}.", "What is the meaning of the word {w}?"]).format(w=w)
             out.append((q, first_sentences(_first_sense(web[w]), 240)))
     rng.shuffle(out)
@@ -175,14 +184,21 @@ def general_pairs(rng: random.Random, n: int = 6000) -> list[tuple[str, str]]:
     return ok[:n]
 
 
-def build_all(ovid, seed: int = 1337) -> dict[str, list[tuple[str, str]]]:
+def _wrap(pairs: list[tuple[str, str]]) -> list[V.Ex]:
+    return [V.Ex([(q, a)]) for q, a in pairs]
+
+
+def build_all(ovid, seed: int = 1337) -> dict[str, list[V.Ex]]:
     rng = random.Random(seed)
     return {
-        "persona": persona_pairs(rng),
-        "recite": recite_pairs(ovid, rng),
-        "translate": translate_pairs(ovid, rng),
-        "latin_dict": latin_dict_pairs(rng),
-        "myth": myth_pairs(ovid, rng),
-        "english": english_dict_pairs(ovid, rng),
-        "general": general_pairs(rng),
+        "persona": V.persona_examples(rng),
+        "threads": V.thread_examples(rng),
+        "dialogue": V.dialogue_examples(rng),
+        "confused": V.confused_examples(rng),
+        "offtopic": V.offtopic_examples(rng),
+        "recite": _wrap(recite_pairs(ovid, rng)),
+        "translate": _wrap(translate_pairs(ovid, rng)),
+        "latin_dict": _wrap(latin_dict_pairs(rng)),
+        "myth": _wrap(myth_pairs(ovid, rng)),
+        "english": _wrap(english_dict_pairs(ovid, rng)),
     }

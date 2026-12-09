@@ -38,10 +38,10 @@ DEFAULT_WEIGHTS = {
     "books": 0.19,
     "extra_ovid": 0.06,        # only used if you added more translations
 }
-# chat fine-tuning mix
+# chat fine-tuning mix (SFT v2: mostly conversation, little lookup; see ovid/convo.py)
 DEFAULT_SFT_WEIGHTS = {
-    "persona": 0.30, "recite": 0.07, "translate": 0.05, "latin_dict": 0.13,
-    "myth": 0.11, "english": 0.06, "general": 0.28,
+    "persona": 0.20, "threads": 0.14, "dialogue": 0.27, "confused": 0.05, "offtopic": 0.09,
+    "recite": 0.04, "translate": 0.03, "latin_dict": 0.08, "myth": 0.07, "english": 0.03,
 }
 
 
@@ -124,15 +124,91 @@ def build_sources(rng: random.Random):
     return src, ovid
 
 
+def _dump_text(sft_text) -> None:
+    (PROCESSED / "text").mkdir(parents=True, exist_ok=True)
+    for name, ex in sft_text.items():
+        (PROCESSED / "text" / f"sft_{name}.txt").write_text(
+            "\n\n".join("\n".join(f"Q: {q}\nA: {a}" for q, a in e.turns) for e in ex), encoding="utf8")
+        print(f"    sft/{name:10s} {len(ex):7d} examples")
+
+
+def encode_sft(sft_text, tok, block_size: int, val_frac: float, holdout: float, rng: random.Random):
+    """Conversations -> (token ids, loss mask) rows.  Loss only on Ovid's turns (and their <|end|>).
+    holdout > 0 holds out whole *groups* (an answer and all its rephrasings, a whole dialogue) for validation,
+    which gives an honest generalisation number instead of a memorisation one."""
+    sft: dict[str, dict[str, list]] = {}
+    for cat, ex in sft_text.items():
+        rows, groups = [], []
+        qs = tok.encode_batch([q for e in ex for q, _ in e.turns])
+        as_ = tok.encode_batch([a for e in ex for _, a in e.turns])
+        k = 0
+        for e in ex:
+            ids: list[int] = []
+            mask: list[int] = []
+            for _ in e.turns:
+                q, a = qs[k].ids, as_[k].ids
+                k += 1
+                ids += [T.USER] + q + [T.OVID]
+                mask += [0] * (len(q) + 2)
+                ids += a + [T.END]
+                mask += [1] * (len(a) + 1)
+            if len(ids) <= block_size:
+                rows.append((np.array(ids, dtype=np.uint16), np.array(mask, dtype=np.uint8)))
+                groups.append(e.group)
+        order = list(range(len(rows)))
+        rng.shuffle(order)
+        gs = sorted({g for g in groups if g})
+        if holdout > 0 and gs:
+            rng.shuffle(gs)
+            val_g = set(gs[: max(1, int(len(gs) * holdout))])
+            val_i = [i for i in order if groups[i] in val_g]
+        else:
+            val_i = order[: max(1, int(len(order) * val_frac))] if order else []
+        vs = set(val_i)
+        sft[cat] = {"val": [rows[i] for i in val_i], "train": [rows[i] for i in order if i not in vs]}
+        print(f"    {cat:11s} {len(sft[cat]['train']):6d} train / {len(val_i):4d} val "
+              f"(dropped {len(ex) - len(rows)} too long)")
+    return sft
+
+
+def prepare_sft_only(args) -> None:
+    """Rebuild only the chat data.  Keeps the tokenizer and the pre-training files untouched, so existing
+    checkpoints stay valid.  This is what `python -m ovid retrain` runs."""
+    t0 = time.time()
+    tok_path, meta_path = PROCESSED / "tokenizer.json", PROCESSED / "meta.json"
+    if not tok_path.exists() or not meta_path.exists():
+        raise SystemExit("Run `python -m ovid prepare` once first (it builds the tokenizer and pre-training data).")
+    rng = random.Random(args.seed)
+    print("building chat data (conversations, grammar, threads, dialogue) ...")
+    ovid = C.load_ovid()
+    sft_text = sft_data.build_all(ovid, args.seed)
+    _dump_text(sft_text)
+    tok = T.load_tokenizer(tok_path)
+    print("encoding ...")
+    sft = encode_sft(sft_text, tok, args.block_size, args.val_frac, args.sft_holdout, rng)
+    torch.save(sft, PROCESSED / "sft.pt")
+    meta = json.loads(meta_path.read_text())
+    meta["sft_weights"] = DEFAULT_SFT_WEIGHTS
+    meta["block_size_sft"] = args.block_size
+    meta_path.write_text(json.dumps(meta, indent=2))
+    print(f"chat data ready in {time.time() - t0:.0f}s")
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m ovid prepare")
     ap.add_argument("--vocab-size", type=int, default=4096)
     ap.add_argument("--block-size", type=int, default=512, help="longest chat example kept (tokens)")
     ap.add_argument("--val-frac", type=float, default=0.03)
     ap.add_argument("--seed", type=int, default=1337)
+    ap.add_argument("--sft-only", action="store_true",
+                    help="rebuild only the chat data (fast; tokenizer and pre-training files are left alone)")
+    ap.add_argument("--sft-holdout", type=float, default=0.0,
+                    help="hold out this fraction of chat *groups* (answers / dialogues) for an honest validation score")
     ap.add_argument("--new-tokenizer", action="store_true",
                     help="retrain the tokenizer even if one exists (this invalidates existing checkpoints!)")
     args = ap.parse_args(argv)
+    if args.sft_only:
+        return prepare_sft_only(args)
 
     t0 = time.time()
     rng = random.Random(args.seed)
@@ -145,19 +221,17 @@ def main(argv: list[str] | None = None) -> None:
     for name, docs in src.items():
         (PROCESSED / "text" / f"{name}.txt").write_text("\n\n".join(docs), encoding="utf8")
         print(f"    {name:14s} {len(docs):7d} docs {sum(map(len, docs)) / 1e6:7.2f} M chars")
-    for name, ex in sft_text.items():
-        (PROCESSED / "text" / f"sft_{name}.txt").write_text(
-            "\n\n".join(f"Q: {q}\nA: {a}" for q, a in ex), encoding="utf8")
-        print(f"    sft/{name:10s} {len(ex):7d} examples")
+    _dump_text(sft_text)
 
     tok_path = PROCESSED / "tokenizer.json"
     def texts():
         for docs in src.values():
             yield from docs
         for ex in sft_text.values():
-            for q, a in ex:
-                yield q
-                yield a
+            for e in ex:
+                for q, a in e.turns:
+                    yield q
+                    yield a
     if tok_path.exists() and not args.new_tokenizer:
         print("2/5 reusing the existing tokenizer (so old checkpoints stay valid; --new-tokenizer to retrain)")
         tok = T.load_tokenizer(tok_path)
@@ -188,22 +262,7 @@ def main(argv: list[str] | None = None) -> None:
         print(f"    {name:14s} train {counts['train']:>10,d} tok   val {counts['val']:>8,d} tok")
 
     print("4/5 encoding chat examples ...")
-    sft: dict[str, dict[str, list]] = {}
-    for cat, ex in sft_text.items():
-        qs = tok.encode_batch([q for q, _ in ex])
-        as_ = tok.encode_batch([a for _, a in ex])
-        rows = []
-        for q, a in zip(qs, as_):
-            ids = [T.USER] + q.ids + [T.OVID]
-            start = len(ids)
-            ids = ids + a.ids + [T.END]
-            if len(ids) <= args.block_size:
-                rows.append((np.array(ids, dtype=np.uint16), start))
-        rng.shuffle(rows)
-        n_val = max(1, int(len(rows) * args.val_frac)) if rows else 0
-        sft[cat] = {"val": rows[:n_val], "train": rows[n_val:]}
-        print(f"    {cat:11s} {len(rows) - n_val:6d} train / {n_val:4d} val "
-              f"(dropped {len(ex) - len(rows)} too long)")
+    sft = encode_sft(sft_text, tok, args.block_size, args.val_frac, args.sft_holdout, rng)
     torch.save(sft, PROCESSED / "sft.pt")
     meta["block_size_sft"] = args.block_size
 

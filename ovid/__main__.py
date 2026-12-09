@@ -6,6 +6,7 @@ USAGE = """Ovid-GPT: a tiny GPT trained from scratch on Ovid.
   python -m ovid download [--gutenberg]   fetch Ovid (Latin + English), dictionaries, chat data
   python -m ovid prepare                  clean text, train tokenizer, encode everything
   python -m ovid train --preset small     pretrain, then chat fine-tune   (tiny | small | medium | large)
+  python -m ovid retrain --preset medium  re-do ONLY the chat stage on an existing model (fast, keeps pre-training)
   python -m ovid chat                     talk to it in the terminal
   python -m ovid sample --prompt "<|latin|>Amores 1.1\\n"   raw text from the pretrained model
   python -m ovid all --preset small       download + prepare + train + chat
@@ -22,6 +23,9 @@ def main() -> None:
         m(rest)
     elif cmd == "train":
         from .train import main as m
+        m(rest)
+    elif cmd == "retrain":
+        from .retrain import main as m
         m(rest)
     elif cmd == "chat":
         from .chat import chat_main as m

@@ -22,7 +22,7 @@ HELP = """commands:
   /temp 0.7         sampling temperature (0 = always the most likely word; ~0.5-0.9 is nice)
   /topk 40          top-k sampling
   /len 200          maximum answer length in tokens
-  /memory 0         how many earlier exchanges Ovid remembers (0 = each question stands alone)
+  /memory 6         how many earlier exchanges Ovid remembers (0 = each question stands alone)
   /raw              toggle raw mode: your text is continued as-is (try:  <|latin|>Amores 1.1)
   /quit             leave (Vale!)"""
 
@@ -72,7 +72,7 @@ def chat_main(argv: list[str] | None = None) -> None:
     ap.add_argument("--top-p", type=float, default=0.95)
     ap.add_argument("--rep", type=float, default=1.1, help="repetition penalty")
     ap.add_argument("--len", type=int, default=200)
-    ap.add_argument("--memory", type=int, default=0)
+    ap.add_argument("--memory", type=int, default=6, help="earlier exchanges Ovid remembers")
     ap.add_argument("--once", default="", help="ask one question, print the answer, and exit")
     args = ap.parse_args(argv)
 
@@ -142,10 +142,17 @@ def chat_main(argv: list[str] | None = None) -> None:
             answer(line.replace("\\n", "\n"))
             print("\n")
             continue
-        ctx = "".join(f"<|user|>{q}<|ovid|>{a}<|end|>" for q, a in history[-memory:]) if memory else ""
+        recent = history[-memory:] if memory else []
+        block = model.cfg.block_size
+        while True:                             # drop the oldest exchanges until prompt + answer fit the window
+            ctx = "".join(f"<|user|>{q}<|ovid|>{a}<|end|>" for q, a in recent)
+            prompt = f"{ctx}<|user|>{line}<|ovid|>"
+            if not recent or len(tok.encode(prompt).ids) + mx <= block:
+                break
+            recent = recent[1:]
         sys.stdout.write("ovid > ")
         sys.stdout.flush()
-        a = answer(f"{ctx}<|user|>{line}<|ovid|>")
+        a = answer(prompt)
         print("\n")
         history.append((line, a.strip()))
 

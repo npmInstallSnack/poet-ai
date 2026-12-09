@@ -121,12 +121,15 @@ class SFTData:
         L = min(max(len(r[0]) for r in rows), self.block + 1)
         x = np.zeros((B, L - 1), dtype=np.int64)
         y = np.full((B, L - 1), -100, dtype=np.int64)
-        for b, (ids, start) in enumerate(rows):
+        for b, (ids, m) in enumerate(rows):
             ids = ids[:L].astype(np.int64)
             n = len(ids) - 1
             x[b, :n] = ids[:-1]
             y[b, :n] = ids[1:]
-            y[b, : max(start - 1, 0)] = -100         # no loss on the question
+            if np.ndim(m) == 0:                         # v1 rows: (ids, index where the answer starts)
+                y[b, : max(int(m) - 1, 0)] = -100       # no loss on the question
+            else:                                       # v2 rows: (ids, mask) -- loss on every Ovid turn
+                y[b, :n] = np.where(np.asarray(m[:L])[1:n + 1] > 0, ids[1:], -100)
         return torch.from_numpy(x).to(device), torch.from_numpy(y).to(device)
 
 
@@ -166,16 +169,28 @@ def evaluate(model, data, stage, device, precision="fp32", batches=12, B=16) -> 
     return out
 
 
+def _reply(model, tok, device, prompt: str, max_new: int) -> str:
+    ids = torch.tensor([tok.encode(prompt).ids], device=device)
+    out = model.generate(ids, max_new_tokens=max_new, temperature=0.7, top_k=40, stop_ids=(T.EOS, T.END, T.USER))
+    return tok.decode(out).strip()
+
+
 def preview(model, tok, device, stage: str, max_new=90) -> str:
     model.eval()
     lines = []
-    prompts = (["<|latin|>Tristia 4.10\n", "<|english|>Metamorphoses 1 (English)\n"] if stage == "pretrain"
-               else ["<|user|>Who are you?<|ovid|>", "<|user|>Why were you exiled?<|ovid|>"])
-    for p in prompts:
-        ids = torch.tensor([tok.encode(p).ids], device=device)
-        out = model.generate(ids, max_new_tokens=max_new, temperature=0.8, top_k=40,
-                             stop_ids=(T.EOS, T.END))
-        lines.append("   " + (p.replace("\n", " ⏎ ") + "▍" + tok.decode(out)).replace("\n", " ⏎ ")[:420])
+    if stage == "pretrain":
+        for p in ["<|latin|>Tristia 4.10\n", "<|english|>Metamorphoses 1 (English)\n"]:
+            ids = torch.tensor([tok.encode(p).ids], device=device)
+            out = model.generate(ids, max_new_tokens=max_new, temperature=0.8, top_k=40, stop_ids=(T.EOS, T.END))
+            lines.append("   " + (p.replace("\n", " ⏎ ") + "▍" + tok.decode(out)).replace("\n", " ⏎ ")[:420])
+    else:                                              # a short conversation, so you can watch context start to work
+        ctx = ""
+        for q in ["Were you exiled?", "Why?", "asdkfjhasd"]:
+            if q == "asdkfjhasd":
+                ctx = ""
+            a = _reply(model, tok, device, f"{ctx}<|user|>{q}<|ovid|>", max_new)
+            ctx += f"<|user|>{q}<|ovid|>{a}<|end|>"
+            lines.append(f"   you: {q}\n   ovid: {a}"[:420])
     model.train()
     return "\n".join(lines)
 

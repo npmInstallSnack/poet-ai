@@ -84,6 +84,29 @@ By default Adam's moment estimates are averaged along with the weights (`--avg-p
 One-shot: `python -m ovid chat --once "Who was Daphne?"`.
 Raw verse from the stage-1 model: `python -m ovid sample --prompt "<|latin|>Tristia 4.10\n" --count 3`.
 
+## The app (chat window, history, training studio)
+
+```bash
+pip install pywebview          # once; gives you a real native window on macOS
+python ovid_app.py             # or: python -m ovid ui
+```
+
+A native window opens: a chat app in light or dark (it follows your system by default), with
+saved chats you can search/rename/delete/export, a model picker for every file in `checkpoints/`,
+and per-answer buttons for **copy, read aloud, regenerate** and **edit and resend** on your own messages.
+Answers that quote the library show a citation card. Settings cover temperature, top-k/p, repetition,
+answer length, memory, voice (uses the macOS `say` voices) and device.
+
+* **Train tab**: download/prepare/build-library steps with status, size presets, every training
+  parameter (steps, learning rate, batch, accumulation, warmup, precision, device, context, seed,
+  time limit, replicas, holdouts), the exact command it will run, a live loss chart with
+  validation points, speed, ETA and log, plus a history of past runs. Training runs as a
+  separate process, so you can chat or close the tab meanwhile.
+* **Library tab**: write your own notes (what Ovid should know), and test which entry a question retrieves.
+
+Flags: `--browser` (open in your web browser instead of a window), `--demo` (fake fast training, to try
+the UI), `--port N`, `--debug`. Everything is stored in `data/app/` and nothing leaves your computer.
+
 ## What it is trained on
 
 **Stage 1: pre-training**, a weighted mix (every training batch draws from these in fixed proportions):

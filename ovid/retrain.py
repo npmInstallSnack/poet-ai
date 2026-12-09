@@ -78,7 +78,7 @@ def main(argv: list[str] | None = None) -> None:
                     help="skip the retrieval examples (the chat model then cannot use library notes)")
     ap.add_argument("--library-holdout", type=float, default=0.1,
                     help="share of library entries never trained on, kept for `library eval`")
-    args = ap.parse_args(argv)
+    args, extra = ap.parse_known_args(argv)         # anything else (--grad-accum, --warmup, --replicas ...) goes to the trainer
 
     pre = CKPT / f"{args.preset}_pretrain.pt"
     sft = CKPT / f"{args.preset}_sft.pt"
@@ -103,6 +103,7 @@ def main(argv: list[str] | None = None) -> None:
              "--lr", str(args.lr), "--eval-every", "250", "--log-every", "50", "--seed", str(args.seed)]
     if args.max_minutes:
         targs += ["--max-minutes", str(args.max_minutes)]
+    targs += extra
     trainmod.main(targs)
     print(f"\nchat training took {(time.time() - t0) / 60:.1f} min")
     if not args.no_demo:

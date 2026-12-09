@@ -1,0 +1,129 @@
+"""Everything the app remembers between runs lives in data/app/ (gitignored): chats, settings, training runs."""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from ..paths import DATA
+
+APP = DATA / "app"
+CHATS = APP / "chats"
+RUNS = APP / "runs"
+for _d in (APP, CHATS, RUNS):
+    _d.mkdir(parents=True, exist_ok=True)
+
+DEFAULTS = {
+    "theme": "system",          # system | light | dark
+    "model": "",                # checkpoint file name, e.g. medium_sft.pt
+    "temperature": 0.7, "top_k": 40, "top_p": 0.95, "repetition": 1.1,
+    "max_len": 220, "memory": 6, "library": True,
+    "auto_speak": False, "voice": "", "rate": 175,
+    "device": "auto", "sidebar": True,
+}
+
+
+def _write(path: Path, data) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf8")
+    os.replace(tmp, path)                       # atomic: a crash never leaves half a chat behind
+
+
+class Store:
+    def __init__(self, root: Path | None = None):
+        self.root = root or APP
+        self.chats = self.root / "chats"
+        self.runs = self.root / "runs"
+        for d in (self.root, self.chats, self.runs):
+            d.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+
+    # settings --------------------------------------------------------------------------
+    def settings(self) -> dict:
+        f = self.root / "settings.json"
+        s = dict(DEFAULTS)
+        if f.exists():
+            try:
+                s.update(json.loads(f.read_text(encoding="utf8")))
+            except json.JSONDecodeError:
+                pass
+        return s
+
+    def set_settings(self, patch: dict) -> dict:
+        with self._lock:
+            s = self.settings()
+            for k, v in patch.items():
+                if k in DEFAULTS:
+                    s[k] = type(DEFAULTS[k])(v) if not isinstance(DEFAULTS[k], bool) else bool(v)
+            _write(self.root / "settings.json", s)
+            return s
+
+    # chats -----------------------------------------------------------------------------
+    def new_chat(self, model: str = "") -> dict:
+        now = time.time()
+        chat = {"id": uuid.uuid4().hex[:12], "title": "New chat", "created": now, "updated": now,
+                "model": model, "messages": []}
+        self.save_chat(chat)
+        return chat
+
+    def save_chat(self, chat: dict) -> None:
+        chat["updated"] = time.time()
+        with self._lock:
+            _write(self.chats / f"{chat['id']}.json", chat)
+
+    def get_chat(self, cid: str) -> dict | None:
+        f = self.chats / f"{Path(cid).name}.json"
+        if not f.exists():
+            return None
+        try:
+            return json.loads(f.read_text(encoding="utf8"))
+        except json.JSONDecodeError:
+            return None
+
+    def list_chats(self) -> list[dict]:
+        out = []
+        for f in self.chats.glob("*.json"):
+            try:
+                c = json.loads(f.read_text(encoding="utf8"))
+            except json.JSONDecodeError:
+                continue
+            last = next((m["text"] for m in reversed(c.get("messages", [])) if m.get("text")), "")
+            out.append({"id": c["id"], "title": c.get("title", "New chat"), "updated": c.get("updated", 0),
+                        "created": c.get("created", 0), "preview": last[:90], "n": len(c.get("messages", [])),
+                        "model": c.get("model", "")})
+        return sorted(out, key=lambda c: -c["updated"])
+
+    def delete_chat(self, cid: str) -> bool:
+        f = self.chats / f"{Path(cid).name}.json"
+        if f.exists():
+            f.unlink()
+            return True
+        return False
+
+    # training runs ---------------------------------------------------------------------
+    def save_run(self, run: dict) -> None:
+        with self._lock:
+            _write(self.runs / f"{run['id']}.json", run)
+
+    def get_run(self, rid: str) -> dict | None:
+        f = self.runs / f"{Path(rid).name}.json"
+        return json.loads(f.read_text(encoding="utf8")) if f.exists() else None
+
+    def list_runs(self) -> list[dict]:
+        out = []
+        for f in self.runs.glob("*.json"):
+            try:
+                r = json.loads(f.read_text(encoding="utf8"))
+            except json.JSONDecodeError:
+                continue
+            out.append({k: r.get(k) for k in ("id", "title", "kind", "status", "started", "ended", "preset",
+                                              "final", "cmd")})
+        return sorted(out, key=lambda r: -(r.get("started") or 0))
+
+    def delete_run(self, rid: str) -> None:
+        f = self.runs / f"{Path(rid).name}.json"
+        if f.exists():
+            f.unlink()

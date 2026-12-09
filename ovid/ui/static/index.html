@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="ovid-token" content="__OVID_TOKEN__">
+<title>Ovid</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="side-head">
+      <div class="brand"><span class="logo" id="logo"></span><span class="brand-name">Ovid</span></div>
+      <button class="icon-btn" id="btn-collapse" title="Hide sidebar (Ctrl/Cmd+B)"></button>
+    </div>
+    <button class="btn primary new-chat" id="btn-new"><span data-icon="plus"></span> New chat</button>
+    <div class="search"><span data-icon="search"></span><input id="chat-search" placeholder="Search chats" autocomplete="off"></div>
+    <nav class="chat-list" id="chat-list"></nav>
+    <div class="side-foot">
+      <div class="nav" id="nav">
+        <button data-view="chat" class="active"><span data-icon="chat"></span>Chat</button>
+        <button data-view="train"><span data-icon="cpu"></span>Train</button>
+        <button data-view="library"><span data-icon="book"></span>Library</button>
+      </div>
+      <div class="foot-row">
+        <button class="icon-btn" id="btn-theme" title="Theme"></button>
+        <button class="icon-btn" id="btn-settings" title="Settings"></button>
+        <span class="foot-device" id="foot-device"></span>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main" id="main">
+    <header class="topbar" id="topbar">
+      <button class="icon-btn only-collapsed" id="btn-expand" title="Show sidebar"></button>
+      <div class="model-pick">
+        <button class="pill" id="btn-model"><span class="dot" id="model-dot"></span><span id="model-label">No model</span><span data-icon="chevron"></span></button>
+      </div>
+      <div class="topbar-title" id="top-title"></div>
+      <div class="top-actions" id="top-actions">
+        <button class="chip" id="chip-library" title="Let Ovid look things up in the library"><span data-icon="book"></span>Library</button>
+        <button class="icon-btn" id="btn-autospeak" title="Read answers aloud"></button>
+        <button class="icon-btn" id="btn-export" title="Export this chat as Markdown"></button>
+        <button class="icon-btn" id="btn-gen" title="Generation settings"></button>
+      </div>
+    </header>
+
+    <section class="view" id="view-chat">
+      <div class="scroller" id="scroller"><div class="thread" id="thread"></div></div>
+      <button class="to-bottom hidden" id="to-bottom" title="Jump to latest"></button>
+      <div class="composer-wrap">
+        <div class="composer" id="composer">
+          <textarea id="input" rows="1" placeholder="Ask Ovid anything…" autocomplete="off" spellcheck="true"></textarea>
+          <button class="send" id="btn-send" title="Send (Enter)"></button>
+        </div>
+        <div class="hint" id="hint"></div>
+      </div>
+    </section>
+
+    <section class="view hidden" id="view-train"><div class="scroll-page" id="train-root"></div></section>
+    <section class="view hidden" id="view-library"><div class="scroll-page" id="library-root"></div></section>
+  </main>
+</div>
+<div id="popover-root"></div>
+<div id="modal-root"></div>
+<div id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>

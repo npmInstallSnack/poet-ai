@@ -100,21 +100,21 @@ FEATURES = """\
 
 EXAMPLES = """\
 User: make it dark
-You: Dark mode on. [theme:dark]
+You: [theme:dark] Dark mode is on.
 User: the text is too small
-You: Bumped the text size up. [text_size:1.2]
+You: [text_size:1.2] Text size is now 120%.
 User: call me Sam
-You: Nice to meet you, Sam. [user_name:Sam]
+You: [user_name:Sam] Done, I'll call you Sam.
 User: stop naming my chats automatically
-You: Auto titles are off now. [auto_title:off]
+You: [auto_title:off] Auto chat titles are off.
 User: take me to my pictures
-You: Here is your gallery. [view:images]
+You: [view:images] Here is your gallery.
 User: how do I rename a chat?
 You: Double-click the chat's name in the sidebar, or hover it and click the pencil.
 """
 
 
-def system_prompt() -> str:
+def system_prompt(settings: dict | None = None) -> str:
     lines = []
     for c in CATALOG:
         if c["type"] == "toggle":
@@ -132,7 +132,8 @@ def system_prompt() -> str:
             "You help the user with the app's settings and features. Be friendly, brief (1 to 3 sentences) and concrete.\n\n"
             "FEATURES\n" + FEATURES + "\n\nYOU CAN CHANGE THINGS by writing a tag in your reply. The app detects the tag and does it, then shows the user a chip. "
             "Only these tags exist; never invent others:\n" + "\n".join(lines) +
-            "\n\nRULES\n- When the user asks you to change or open something, include the matching tag in the same message, once per change.\n"
+            (("\n\nCURRENT SETTINGS\n" + "\n".join(f"- {c['label']}: {settings.get(c['key'])}" for c in CATALOG if c.get("key") and c["type"] != "text" and c["key"] in settings)) if settings else "") +
+            "\n\nRULES\n- Write the tag FIRST, then one short sentence. The tag is what actually changes the setting: without it nothing happens.\n- When the user asks you to change or open something, include the matching tag in the same message, once per change.\n"
             "- Only write a tag when the user wants that action. When they only ask how something works, explain in words and write no tag.\n"
             "- Never say you did something unless you wrote its tag. If no tag fits, say where to click instead.\n"
             "- You cannot train models or delete chats for them; tell them where the button is.\n"
@@ -250,93 +251,93 @@ def apply(store, tag_id: str, value: str = "", current: dict | None = None) -> d
 
 
 # ---------------------------------------------------------------- the helper that needs no model
-_CHANGES = [
-    (r"\b(dark|night)\b(?!.*\blight\b)", "theme", "dark", "Dark mode on."),
-    (r"\b(light|bright)\b.*\b(mode|theme)\b|\b(mode|theme)\b.*\blight\b|\bwhite theme\b", "theme", "light", "Light mode on."),
-    (r"\b(system|automatic)\b.*\b(theme|mode)\b|\b(theme|mode)\b.*\b(system|automatic)\b", "theme", "system", "The theme now follows your computer."),
-    (r"\b(reduce|less|no|stop|disable|turn off)\b.*\b(motion|animations?|animating)\b|\b(motion|animations?)\b.*\b(off|reduce|less)\b", "motion", "reduced", "Reduced motion is on, so nothing slides or fades."),
-    (r"\b(full|more|enable|turn on)\b.*\b(motion|animations?)\b", "motion", "full", "Full motion is back."),
-    (r"\bsans\b", "font", "sans", "Switched to a sans-serif reading font."),
-    (r"\bserif\b", "font", "serif", "Back to the serif reading font."),
-]
+from . import helper_rules  # noqa: E402
+
+_STOP = {"how", "the", "what", "can", "does", "you", "and", "for", "with", "this", "that", "app", "ovid", "do", "i", "my", "is", "are", "it", "to", "of", "in", "on", "me", "about", "tell", "explain", "where", "which", "why"}
 
 
-def _toggle_intent(q: str, words: str, tid: str, on_msg: str, off_msg: str):
-    if not re.search(words, q):
-        return None
-    if re.search(r"\b(off|disable|stop|hide|don'?t|do not|no more|without|turn off|remove)\b", q):
-        return off_msg, [(tid, "off")]
-    return on_msg, [(tid, "on")]
+def render_tags(changes: list) -> str:
+    return " ".join(f"[{t}:{v}]" if v != "" else f"[{t}]" for t, v, _ in changes)
+
+
+def best_matches(text: str, n: int = 3) -> list[tuple[int, str, dict | None]]:
+    """The settings / features whose descriptions share the most words with `text` (for explanations and suggestions)."""
+    words = set(re.findall(r"[a-z]{3,}", text.lower())) - _STOP
+    docs = [(c["label"] + " " + c["desc"], c["desc"], c) for c in CATALOG] + [(ln, ln.lstrip("- "), None) for ln in FEATURES.splitlines()]
+    scored = []
+    for hay, ans, c in docs:
+        sc = len(words & set(re.findall(r"[a-z]{3,}", hay.lower())))
+        if sc:
+            scored.append((sc, ans, c))
+    scored.sort(key=lambda x: -x[0])
+    return scored[:n]
+
+
+def _where(c: dict | None) -> str:
+    return f" You'll find it in Settings, {({'personal': 'Personalize'}).get(c['tab'], c['tab'].title())}. [settings:{c['tab']}]" if c and c.get("tab") else ""
+
+
+def explain(text: str) -> str | None:
+    m = best_matches(text, 1)
+    if m and m[0][0] >= 1:
+        _, ans, c = m[0]
+        return ans + _where(c)
+    return None
 
 
 def offline_reply(text: str, settings: dict) -> str:
-    """Rule-based answers for the common requests, so the helper works with no model loaded."""
-    q = text.lower().strip()
-    tags: list[tuple[str, str]] = []
-    msgs: list[str] = []
-    if m := re.search(r"\b(?:call me|my name is|i am called|i'm called|name me|refer to me as)\s+([A-Za-z][\w' -]{0,30}?)(?:[.!?,]|$| please)", text, re.I):
-        n = m.group(1).strip().title()
-        return f"Salve, {n}! I'll call you that. [user_name:{n}]"
-    for pat, tid, val, msg in _CHANGES:
-        if re.search(pat, q):
-            tags.append((tid, val)); msgs.append(msg)
-            break
-    if m := re.search(r"(\d{2,3})\s*%", q):
-        tid = "zoom" if "zoom" in q else "text_size"
-        tags.append((tid, m.group(1))); msgs.append(f"Set to {m.group(1)}%.")
-    elif re.search(r"\b(bigger|larger|increase|enlarge|too small|make .* big|zoom in)\b", q):
-        tid = "zoom" if "zoom" in q or "whole" in q or "everything" in q or "interface" in q else "text_size"
-        cur = float(settings.get(tid, 1.0))
-        tags.append((tid, f"{min(cur + 0.1, 1.5):.2f}")); msgs.append("A bit bigger.")
-    elif re.search(r"\b(smaller|decrease|shrink|reduce the (?:text|size)|too (?:big|large)|zoom out)\b", q):
-        tid = "zoom" if "zoom" in q or "whole" in q or "everything" in q or "interface" in q else "text_size"
-        cur = float(settings.get(tid, 1.0))
-        tags.append((tid, f"{max(cur - 0.1, 0.8):.2f}")); msgs.append("A bit smaller.")
-    for words, tid, on_msg, off_msg in [
-        (r"\btitles?\b|\bnam(?:e|ing) (?:my |the |each )?chats?\b|\bauto[- ]?nam", "auto_title", "Chats will name themselves.", "Chats will keep the first-message title."),
-        (r"\bdeep[- ]?(?:think|dive)\b|\bthink (?:deeply|harder|longer)\b", "deep_think", "Deep think is on: Ovid will plan before he answers.", "Deep think is off."),
-        (r"\btimeline\b|\bmap\b|\batlas\b", "atlas", "The timeline and map will show up under answers that mention a date or place.", "No more timeline and map."),
-        (r"\bread (?:answers )?aloud\b|\bauto[- ]?speak\b|\btext to speech\b", "auto_speak", "Answers will be read aloud.", "Answers won't be read aloud."),
-        (r"\blibrary\b(?!.*\b(open|go|show|take)\b)", "library", "Ovid will look things up in the library.", "Ovid will answer without the library."),
-        (r"\bclick(?:able)?\s+latin\b|\blatin (?:words|click)", "latin_click", "You can click Latin words for their meaning.", "Latin words are plain text now."),
-        (r"\bdraw me\b", "draw_me", "'Draw me ...' will make pictures.", "'Draw me ...' will be treated as a normal message."),
-    ]:
-        r = _toggle_intent(q, words, tid, on_msg, off_msg)
-        if r and not tags:
-            msgs.append(r[0]); tags += r[1]
-    if m := re.search(r"\btemperature\b.*?(\d(?:\.\d+)?)", q):
-        tags.append(("temperature", m.group(1))); msgs.append("Temperature set.")
-    elif re.search(r"\b(more creative|wilder|more random|higher temperature)\b", q):
-        tags.append(("temperature", f"{min(float(settings.get('temperature', .7)) + .2, 1.5):.2f}")); msgs.append("A little more adventurous.")
-    elif re.search(r"\b(more accurate|more careful|less random|lower temperature|more focused|less creative)\b", q):
-        tags.append(("temperature", f"{max(float(settings.get('temperature', .7)) - .2, 0):.2f}")); msgs.append("A little more careful.")
-    for sid, words in (("watercolor", r"water ?colou?r"), ("oil", r"\boil\b"), ("sketch", r"\bsketch|\bink\b"), ("marble", r"marble"), ("photo", r"\bphoto"), ("fresco", r"fresco|roman style")):
-        if re.search(words, q) and re.search(r"\b(image|picture|style|art|draw|paint)", q):
-            tags.append(("image_style", sid)); msgs.append("Image style changed."); break
-    for words, view in ((r"\b(gallery|my images|my pictures|images tab|pictures)\b", "images"), (r"\b(train|training)\b", "train"), (r"\blibrary\b", "library"), (r"\bback to (?:the )?chat\b|\bgo to chat\b|\bchat tab\b", "chat")):
-        if re.search(words, q) and re.search(r"\b(open|go|take|show|switch|bring|where)\b", q) and not tags:
-            tags.append(("view", view)); msgs.append("Here you go."); break
-    if re.search(r"\bnew chat\b|\bstart (?:a )?(?:new|fresh) (?:chat|conversation)\b", q) and not tags:
-        tags.append(("new_chat", "")); msgs.append("Fresh page.")
-    if re.search(r"\bshortcuts?\b|\bkeyboard\b|\bhotkeys?\b", q) and not tags:
-        tags.append(("shortcuts", "")); msgs.append("Here are the keyboard shortcuts.")
-    if re.search(r"\bscan(sion)?\b|\bmeter\b|\bhexameter\b", q) and re.search(r"\b(open|show|start|lab|tool)\b", q) and not tags:
-        tags.append(("scan", "")); msgs.append("Opening the scansion lab.")
+    """Rule-based answers, so the helper works with no model loaded (and so common requests never depend on one)."""
+    p = helper_rules.plan(text, settings)
+    if p["changes"]:
+        return " ".join(m for _, _, m in p["changes"]) + " " + render_tags(p["changes"])
+    if p["info"] or True:
+        e = explain(text)
+        if e:
+            return e
+    return ("I wasn't sure what you meant, so I haven't changed anything. I can change settings (try \"make it dark\", \"bigger text\", \"call me Sam\", "
+            "\"reduce motion\") and explain any feature. For free-form answers, load a Qwen model from the model menu.")
+
+
+_CLAIM = re.compile(r"\b(?:i(?:'ve| have|'ll| will|'m)?\s+(?:just\s+)?(?:turned|switched|set|changed|enabled|disabled|updated|made|increased|decreased|reduced|saved|opened|taken|moved|applied|done|adjusted|bumped|raised|lowered|turn(?:ed)? on|turn(?:ed)? off)|"
+                    r"(?:it'?s|that'?s|this is|they'?re|that is)\s+(?:now\s+)?(?:on|off|enabled|disabled|changed|updated|done|set)|(?:is|are)\s+now\s+\w+|done[!.]|all set|there you go|got it[,!.]|will (?:now )?(?:call|be|use|show)|from now on|nice to meet you|i'll call you)", re.I)
+_ACTION = re.compile(r"\b(?:turn|switch|set|change|make|enable|disable|call|use|show|hide|open|take|go|start|stop|increase|decrease|reduce|raise|lower|bump|toggle|put|add|remove|delete|clear|save|rename|name|read|speak|bigger|smaller|larger|longer|shorter|faster|slower)\b", re.I)
+
+
+_JUNK = re.compile(r"pressed a key|as if explaining|say it slowly|i don'?t understand\b|as an ai\b|i cannot assist|i'm sorry, but", re.I)
+
+
+def _off_topic(reply: str, user_text: str) -> bool:
+    if _JUNK.search(reply):
+        return True
+    top = best_matches(user_text, 1)
+    if not top or top[0][0] < 2:                           # nothing in the knowledge base to compare against
+        return False
+    toks = lambda t: {w for w in re.findall(r"[a-z]{4,}", t.lower())} - _STOP
+    ref = toks(user_text) | toks(top[0][1]) | (toks(top[0][2]["label"]) if top[0][2] else set())
+    return not (toks(reply) & ref)
+
+
+def reconcile(reply: str, user_text: str, settings: dict) -> str:
+    """Make a model's reply truthful.  A change is only real if its tag is valid.  If the reply claims to have done something
+    (or the user clearly asked for an action) but carries no valid tag, the rules get the last word; failing that, say plainly that
+    nothing changed instead of pretending."""
+    tags = parse_tags(reply)
     if tags:
-        return " ".join(msgs) + " " + " ".join(f"[{t}:{v}]" if v != "" else f"[{t}]" for t, v in tags)
-    # a question: find the best matching feature or setting
-    words = set(re.findall(r"[a-z]{3,}", q)) - {"how", "the", "what", "can", "does", "you", "and", "for", "with", "this", "that", "app", "ovid", "do", "i", "my"}
-    best, score = None, 0
-    docs = [(c["label"] + " " + c["desc"], c["desc"], c) for c in CATALOG] + [(ln, ln.lstrip("- "), None) for ln in FEATURES.splitlines()]
-    for hay, ans, c in docs:
-        h = set(re.findall(r"[a-z]{3,}", hay.lower()))
-        s = len(words & h)
-        if s > score:
-            best, score = (ans, c), s
-    if best and score >= 1:
-        ans, c = best
-        if c and c.get("tab"):
-            return f"{ans} You'll find it in Settings, {({'personal': 'Personalize'}).get(c['tab'], c['tab'].title())}. [settings:{c['tab']}]"
-        return ans
-    return ("I can change settings for you (try \"make it dark\", \"bigger text\", \"call me Sam\", \"reduce motion\") and explain any feature. "
-            "For free-form answers, load a Qwen model from the model menu and I'll use it.")
+        return reply.strip()
+    p = helper_rules.plan(user_text, settings)
+    if p["changes"]:                                       # the rules understood a request the model fumbled
+        return " ".join(m for _, _, m in p["changes"]) + " " + render_tags(p["changes"])
+    claims = bool(_CLAIM.search(reply))
+    asked = bool(_ACTION.search(user_text)) and not helper_rules.QUESTION.match(helper_rules._clean(user_text))
+    if claims or asked:
+        sents = [x for x in re.split(r"(?<=[.!?])\s+", reply.strip()) if x and not _CLAIM.search(x)]
+        keep = " ".join(sents[:2]).strip()
+        m = best_matches(user_text, 1)
+        hint = explain(user_text) if m and m[0][0] >= 2 else ""
+        return (keep + " " if keep else "") + "I haven't changed anything, though: I couldn't match that to a setting I can change myself." + (" " + hint if hint else "")
+    if _off_topic(reply, user_text):                      # nonsense like "It looks like you pressed a key."
+        e = explain(user_text)
+        if e:
+            return e
+        return "I'm not sure about that one. I can change settings, open tabs and explain any feature: what would you like to do?"
+    return reply.strip()

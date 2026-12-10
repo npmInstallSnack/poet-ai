@@ -748,23 +748,27 @@ class Api:
         s = self._store.settings()
         try:
             e = self._engine
-            if job["engine"] == "qwen" and e._busy.acquire(blocking=False):
+            plan = helper.helper_rules.plan(text, s)
+            if plan["changes"]:
+                reply = helper.offline_reply(text, s)               # a clear request is handled by the rules: instant, and always real
+            elif job["engine"] == "qwen" and e._busy.acquire(blocking=False):
                 try:
                     def on_text(t: str) -> None:
-                        job["text"] = t
-                    job["text"] = e.model.complete(helper.system_prompt(), turns + [(text, None)], s, on_text, lambda: self._help_cancel)
+                        job["text"] = helper.strip_tags(t) if helper.parse_tags(t) else ""   # nothing is shown until it is checked
+                        job["streaming"] = True
+                    raw = e.model.complete(helper.system_prompt(s), turns + [(text, None)], s, on_text, lambda: self._help_cancel)
                 finally:
                     e._busy.release()
+                reply = helper.reconcile(raw, text, s)
             else:
-                if job["engine"] == "qwen":
-                    job["engine"] = "offline"                     # Ovid is busy answering; do not queue behind him
                 reply = helper.offline_reply(text, s)
-                for i in range(0, len(reply) + 1, 6):             # a short typed-out feel, same polling path as Qwen
-                    if self._help_cancel:
-                        break
-                    job["text"] = reply[:i]
-                    time.sleep(0.012)
-                job["text"] = reply
+            job["streaming"] = False
+            for i in range(0, len(reply) + 1, 6):                   # a short typed-out feel, same polling path as Qwen
+                if self._help_cancel:
+                    break
+                job["text"] = reply[:i]
+                time.sleep(0.012)
+            job["text"] = reply
         except Exception as ex:
             job["error"] = f"{type(ex).__name__}: {ex}"
         job["done"] = True

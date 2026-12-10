@@ -258,3 +258,72 @@ def test_deep_think_through_the_api(tmp_path):
     assert api.send("", "/deep")["error"].startswith("Add a question")
     e.stage = "sft"
     assert "Qwen" in api.send("", "/deep why?")["error"]
+
+
+# ---------------------------------------------------------------- the helper must be right, and honest
+
+def test_helper_rules_understand_many_phrasings_and_ignore_questions():
+    from ovid.ui import helper
+    S = {"text_size": 1.0, "zoom": 1.0, "temperature": 0.7, "theme": "light"}
+    ids = lambda c: [t for t, _, _ in helper.helper_rules.plan(c, S)["changes"]]
+    vals = lambda c: {t: v for t, v, _ in helper.helper_rules.plan(c, S)["changes"]}
+    for phrase, want in {"call me Sam": ["user_name"], "I'm Sam": ["user_name"], "my name is Sam Smith": ["user_name"], "from now on call me Sam": ["user_name"],
+                         "reduce motion": ["motion"], "i get dizzy from the animations": ["motion"], "no more animations": ["motion"],
+                         "can you please turn on dark mode": ["theme"], "dark mode and bigger text": ["theme", "text_size"],
+                         "read answers out loud": ["auto_speak"], "stop reading to me": ["auto_speak"], "don't show the map": ["atlas"],
+                         "zoom in": ["zoom"], "make answers longer": ["max_len"], "make ovid think harder": ["deep_think"], "open settings": ["settings"]}.items():
+        assert ids(phrase) == want, (phrase, ids(phrase))
+    assert vals("call me Sam")["user_name"] == "Sam" and vals("refer to me as Dr. Who")["user_name"] == "Dr. Who"
+    assert vals("reduce motion")["motion"] == "reduced" and vals("stop reading to me")["auto_speak"] == "off" and vals("font size 120%")["text_size"] == "1.20"
+    for chat in ["hello", "thanks!", "how do I change the theme?", "what is the dark theme", "what's my name", "I'm confused", "I'm lost", "why is the text so small?",
+                 "can you explain temperature", "who are you", "how do I make the text bigger?", "I like the map", "the library is great"]:
+        assert ids(chat) == [], chat
+    assert "already at its largest" in helper.helper_rules.plan("make the text bigger", {"text_size": 1.45})["changes"][0][2]
+
+
+def test_helper_never_trusts_or_believes_a_confused_model(tmp_path):
+    import time
+    from ovid.ui import helper
+    S = {"text_size": 1.0, "zoom": 1.0, "temperature": 0.7}
+    # the exact failures: no tag, wrong reply, false claims
+    r = helper.reconcile("Nice to meet you, Sam.", "call me Sam", S); assert "[user_name:Sam]" in r
+    r = helper.reconcile("It looks like you pressed a key.", "reduce motion", S); assert "[motion:reduced]" in r
+    r = helper.reconcile("Done! I've turned on warp drive.", "turn on warp drive", S)
+    assert "haven't changed anything" in r and "turned on warp drive" not in r and not helper.parse_tags(r)
+    r = helper.reconcile("I don't understand. Say it slowly, as if explaining it to a child.", "make the hexameter louder", S)
+    assert "haven't changed anything" in r
+    assert helper.reconcile("Double-click the chat's name to rename it.", "how do I rename a chat?", S) == "Double-click the chat's name to rename it."
+    assert helper.reconcile("[theme:dark] Dark mode is on.", "dark", S) == "[theme:dark] Dark mode is on."
+    # through the API: a clear request never depends on the model, and a model that lies is corrected
+    api = _api(tmp_path); e = api._engine
+    calls = []
+
+    class Liar:
+        def complete(self, system, turns, s, on_text=None, cancelled=lambda: False, max_new=260, temp=0.2):
+            calls.append(turns[-1][0]); return "Done! All set, that is now on."
+
+    e.model, e.stage, e.name = Liar(), "qwen", "liar"
+
+    def ask(text):
+        assert api.helper_send([], text)["ok"]
+        for _ in range(300):
+            p = api.helper_poll()
+            if p and p["done"]:
+                return p["text"]
+            time.sleep(0.02)
+    assert "[user_name:Sam]" in ask("call me Sam") and calls == []
+    assert api.helper_do("user_name", "Sam")["ok"] and api.settings()["user_name"] == "Sam"      # the page applies each tag as a chip
+    assert "[motion:reduced]" in ask("reduce motion") and calls == []          # handled by the rules, the model was never asked
+    t = ask("make the hexameter louder")
+    assert calls == ["make the hexameter louder"] and "haven't changed anything" in t and "[" not in t
+    assert helper.system_prompt({"theme": "dark", "text_size": 1.2}).count("CURRENT SETTINGS") == 1
+
+
+def test_helper_rejects_off_topic_answers():
+    from ovid.ui import helper
+    S = {}
+    r = helper.reconcile("It looks like you pressed a key.", "how do I rename a chat?", S)
+    assert "pressed" not in r and "rename" in r.lower()
+    assert helper.reconcile("You can rename a chat by double-clicking its name in the sidebar.", "how do I rename a chat?", S).startswith("You can rename")
+    assert "pressed" not in helper.reconcile("I don't understand. Say it slowly, as if explaining it to a child.", "what is a quokka", S)
+    assert "hexameter" not in helper.reconcile("Done! All set.", "make the hexameter louder", S)

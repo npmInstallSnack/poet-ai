@@ -21,10 +21,10 @@ function area(value, onchange, o = {}) {
 function stack(label, hint, control) { return h('div', { class: 'stack-set' }, h('div', { class: 'l' }, h('b', {}, label), hint ? h('small', {}, hint) : null), control); }
 
 // ---------------------------------------------------------------- settings
-const TABS = [['general', 'General', 'sliders'], ['personal', 'Personalize', 'user'], ['chat', 'Chat', 'chat'], ['images', 'Images', 'image'], ['voice', 'Voice', 'speaker'], ['data', 'Data', 'folder']];
+const TABS = [['general', 'General', 'sliders'], ['personal', 'Personalize', 'user'], ['chat', 'Chat', 'chat'], ['images', 'Images', 'image'], ['voice', 'Voice', 'speaker'], ['data', 'Data', 'folder'], ['helper', 'Helper', 'wand']];
 async function openSettings(tab) {
   tab = TABS.some(t => t[0] === tab) ? tab : (S.settingsTab || 'general'); S.settingsTab = tab;
-  const io = await api('image_options');
+  const io = await api('image_options'), ei = await api('engine_info');
   if (S.nativeTTS && !S.voices.length) S.voices = await api('voices');
   const s = S.settings, body = h('div', { class: 'tab-body' });
   const panes = {
@@ -33,6 +33,8 @@ async function openSettings(tab) {
       stack('Text size', 'Makes chat text bigger or smaller. Try it below.', textSize(s)),
       setRow('Reading font', 'The font Ovid’s answers are set in.', seg([['serif', 'Serif'], ['sans', 'Sans']], s.reading_font, v => setSetting({ reading_font: v }))),
       setRow('Motion', 'Reduce motion turns off typing, fading and sliding. “System” follows your computer’s accessibility setting.', seg([['system', 'System'], ['full', 'Full'], ['reduced', 'Reduced']], s.motion, v => setSetting({ motion: v }))),
+      stack('Interface zoom', 'Scales the whole app (also Cmd/Ctrl and + or -, 0 to reset).', zoomBox(s)),
+      setRow('Qwen engine', ei.mlx ? 'MLX is installed: auto uses it, and it is faster on a Mac. Applies the next time a Qwen model loads.' : 'MLX (Mac only, faster) is not installed: pip install mlx-lm. Applies the next time a Qwen model loads.', selectEl([['auto', 'Auto'], ['torch', 'PyTorch'], ['mlx', 'MLX']], s.qwen_engine || 'auto', v => setSetting({ qwen_engine: v }))),
       setRow('Keyboard shortcuts', 'Press ? any time.', h('button', { class: 'btn', onclick: openShortcuts }, icon('kbd'), 'Show')),
       setRow('Device', 'Applied the next time a model loads. Auto = GPU if there is one.', selectEl([['auto', 'Auto'], ['mps', 'Apple GPU (mps)'], ['cuda', 'NVIDIA (cuda)'], ['cpu', 'CPU']], s.device, v => setSetting({ device: v })))],
     personal: () => [
@@ -49,24 +51,36 @@ async function openSettings(tab) {
       setRow('Repetition penalty', 'Above 1 discourages loops. Quoting a library note ignores it.', slider(1, 1.6, 0.01, s.repetition, v => setSetting({ repetition: v }), v => v.toFixed(2))),
       setRow('Maximum answer length', 'In tokens (about 4 characters each).', slider(40, 500, 10, s.max_len, v => setSetting({ max_len: v }))),
       setRow('Memory', 'How many earlier exchanges Ovid remembers.', slider(0, 12, 1, s.memory, v => setSetting({ memory: v }))),
-      setRow('Use the library', 'Look up poems, myths, stats and your notes.', toggle(s.library, v => setSetting({ library: v })))],
+      setRow('Use the library', 'Look up poems, myths, stats and your notes.', toggle(s.library, v => setSetting({ library: v }))),
+      setRow('Timeline and map', 'Under an answer that mentions a date or place, show Ovid’s timeline and a map.', toggle(s.atlas !== false, v => setSetting({ atlas: v }))),
+      setRow('Click a Latin word', ei.dictionary ? 'Click a Latin word in an answer for its dictionary entry.' : 'Needs the dictionary: Train tab, Download.', toggle(s.latin_click !== false, v => setSetting({ latin_click: v }))),
+      setRow('Scansion lab', 'Mark the long and short syllables of any Latin line (or type /scan).', h('button', { class: 'btn', onclick: () => openScanLab() }, icon('wave'), 'Open'))],
     images: () => imageSettings(io, s),
     voice: () => [
       setRow('Read answers aloud', 'Speak every new answer automatically.', toggle(s.auto_speak, v => setSetting({ auto_speak: v }))),
       S.nativeTTS ? setRow('Voice', 'Voices installed on this Mac.', selectEl([['', 'System default'], ...S.voices.map(v => [v.name, `${v.name} (${v.lang})`])], s.voice, v => setSetting({ voice: v }), 'inp')) : setRow('Voice', 'Uses your browser voice.', h('span', { class: 'badge' }, 'browser')),
       setRow('Speed', 'Words per minute.', slider(90, 300, 5, s.rate, v => setSetting({ rate: v }))),
+      setRow('Dictation (microphone button)', ei.speech.length ? 'Offline speech to text: ' + ei.speech.join(', ') + '. The browser’s own recognition is tried first.' : 'Uses the browser’s speech recognition when there is one. For offline dictation: pip install mlx-whisper (Mac) or faster-whisper.', selectEl([['tiny', 'Tiny (fast)'], ['base', 'Base'], ['small', 'Small (best)']], s.stt_model || 'base', v => setSetting({ stt_model: v }))),
       setRow('Try it', '', h('button', { class: 'btn', onclick: () => { stopSpeak(); api('speak', `Salve${s.user_name ? ', ' + s.user_name : ''}! I am Ovid. Ask me about love, exile, or the myths.`).then(r => { if (r.engine === 'browser') speechSynthesis.speak(new SpeechSynthesisUtterance(r.text)); }); } }, icon('speaker'), 'Speak'))],
+    helper: async () => [await helperPane()],
     data: () => [
       setRow('Data folder', 'Chats, settings, images and training runs live in data/app/.', h('button', { class: 'btn', onclick: () => api('reveal', 'data') }, icon('folder'), 'Show')),
       setRow('Reset the look', 'Text size, font and motion back to default.', h('button', { class: 'btn', onclick: async () => { await setSetting({ text_size: 1, reading_font: 'serif', motion: 'system' }); openSettings('general'); } }, 'Reset')),
-      setRow('Delete all chats', 'Cannot be undone. Your images stay in the gallery.', h('button', { class: 'btn danger', onclick: async () => { if (await confirmDialog('Delete every chat?', 'All saved conversations will be removed.', 'Delete all')) { await api('clear_chats'); S.chat = null; await refreshChats(); renderThread(); toast('All chats deleted'); } } }, icon('trash'), 'Delete'))],
+      setRow('Delete all chats', 'Cannot be undone. Pictures made in a chat are deleted with it.', h('button', { class: 'btn danger', onclick: async () => { if (await confirmDialog('Delete every chat?', 'All saved conversations will be removed.', 'Delete all')) { await api('clear_chats'); S.chat = null; await refreshChats(); renderThread(); toast('All chats deleted'); } } }, icon('trash'), 'Delete'))],
   };
-  body.append(...panes[tab]());
+  body.append(...(await panes[tab]()));
   const rail = h('div', { class: 'tab-rail', role: 'tablist' }, TABS.map(([id, label, ic]) => h('button', { class: 'tab' + (id === tab ? ' on' : ''), role: 'tab', onclick: () => openSettings(id) }, icon(ic), label)));
   const close = () => { $('#modal-root').replaceChildren(); updateComposer(); };
   const old = $('.modal.wide', $('#modal-root'));
-  const modal = h('div', { class: 'modal wide' + (old ? ' still' : '') }, h('div', { class: 'modal-head' }, h('h2', {}, 'Settings'), h('button', { class: 'icon-btn', onclick: close, title: 'Close (Esc)' }, icon('x'))), h('div', { class: 'tabs-layout' }, rail, h('div', { class: 'tab-scroll' }, body)));
+  const modal = h('div', { class: 'modal wide' + (old ? ' still' : '') }, h('div', { class: 'modal-head' }, h('h2', {}, 'Settings'), h('div', { class: 'mh-r' }, tab === 'helper' ? null : h('button', { class: 'btn tiny helper-ask', onclick: () => openSettings('helper') }, icon('wand'), 'Ask the helper'), h('button', { class: 'icon-btn', onclick: close, title: 'Close (Esc)' }, icon('x')))), h('div', { class: 'tabs-layout' }, rail, h('div', { class: 'tab-scroll' + (tab === 'helper' ? ' flush' : '') }, body)));
   $('#modal-root').replaceChildren(h('div', { class: 'scrim', onmousedown: e => { if (e.target.classList.contains('scrim')) close(); } }, modal));
+}
+function zoomBox(s) {
+  const out = h('output', {}, Math.round((s.zoom || 1) * 100) + '%');
+  const r = h('input', { type: 'range', min: 0.8, max: 1.5, step: 0.05, value: s.zoom || 1, 'aria-label': 'Interface zoom' });
+  r.addEventListener('input', () => { out.textContent = Math.round(r.value * 100) + '%'; });
+  r.addEventListener('change', () => setSetting({ zoom: +r.value }));
+  return h('div', { class: 'ts-box' }, h('div', { class: 'range' }, h('small', {}, '80%'), r, h('big', {}, '150%'), out));
 }
 function textSize(s) {
   const prev = h('div', { class: 'ts-prev' }, h('div', { class: 'bubble-prev user' }, 'How did you feel in Tomis?'), h('div', { class: 'bubble-prev ovid' }, 'Cold, mostly. The Black Sea freezes and so did my hopes of Rome.'));
@@ -115,32 +129,57 @@ function openShortcuts() {
     h('div', { class: 'modal-body' }, rows.map(([a, k]) => h('div', { class: 'row-set' }, h('div', { class: 'l' }, a), h('span', { class: 'kbd' }, k)))))));
 }
 
-// ---------------------------------------------------------------- image gallery
-const G = { items: [], q: '', io: null, loaded: false };
+// ---------------------------------------------------------------- image gallery (favorites, folders)
+const G = { items: [], q: '', filter: 'all', folders: [] };
+function galItems() {
+  const q = G.q.toLowerCase().trim();
+  return G.items.filter(i => (G.filter === 'all' || (G.filter === 'fav' ? i.fav : i.folder === G.filter.slice(7))) && (!q || (i.prompt + ' ' + (i.chat_title || '')).toLowerCase().includes(q)));
+}
 async function renderGallery() {
-  const root = $('#gallery-root'); root.replaceChildren(h('div', { class: 'empty-state' }, 'Loading…'));
-  G.items = await api('gallery'); G.loaded = true;
+  const root = $('#gallery-root'); if (!G.loaded) root.replaceChildren(h('div', { class: 'empty-state' }, 'Loading…'));
+  const [items, info] = await Promise.all([api('gallery'), api('folders')]); G.items = Array.isArray(items) ? items : []; G.folders = (info && info.folders) || []; G.loaded = true;
+  if (G.filter.startsWith('folder:') && !G.folders.some(f => 'folder:' + f.name === G.filter)) G.filter = 'all';
   const q = h('input', { class: 'inp', placeholder: 'Search your images by prompt', value: G.q, autocomplete: 'off' });
-  const grid = h('div', { class: 'gal-grid' });
-  const count = h('small', { class: 'gal-count' });
+  const grid = h('div', { class: 'gal-grid' }), count = h('small', { class: 'gal-count' }), chips = h('div', { class: 'gal-chips', role: 'tablist' });
+  const paintChips = () => {
+    chips.replaceChildren();
+    const mk = (key, label, n, ic, drop) => {
+      const c = h('button', { class: 'gchip' + (G.filter === key ? ' on' : ''), role: 'tab', onclick: () => { G.filter = key; paintChips(); paint(); } }, ic ? icon(ic) : null, label, h('span', { class: 'n' }, n));
+      if (drop) { c.addEventListener('dragover', e => { e.preventDefault(); c.classList.add('drop'); }); c.addEventListener('dragleave', () => c.classList.remove('drop'));
+        c.addEventListener('drop', async e => { e.preventDefault(); c.classList.remove('drop'); const id = e.dataTransfer.getData('text/plain'); if (id) { await api('image_move', id, drop === '-' ? '' : drop); toast(drop === '-' ? 'Taken out of its folder' : 'Moved to ' + drop); renderGallery(); } }); }
+      return c;
+    };
+    chips.append(mk('all', 'All', G.items.length, 'image', '-'), mk('fav', 'Favorites', G.items.filter(i => i.fav).length, 'heart'));
+    for (const f of G.folders) chips.append(mk('folder:' + f.name, f.name, G.items.filter(i => i.folder === f.name).length, 'folder', f.name));
+    chips.append(h('button', { class: 'gchip add', onclick: async () => { const n = await promptDialog('New folder', '', 'Drag pictures onto a folder, or use “Move to” in the viewer.'); if (n && n.trim()) { G.filter = 'folder:' + await api('folder_create', n.trim()); renderGallery(); } } }, icon('folderplus'), 'New folder'));
+    if (G.filter.startsWith('folder:')) {
+      const nm = G.filter.slice(7);
+      chips.append(h('span', { class: 'gchip-tools' }, h('button', { class: 'icon-btn sm', title: 'Rename folder', onclick: async () => { const n = await promptDialog('Rename folder', nm); if (n && n.trim() && await api('folder_rename', nm, n.trim())) { G.filter = 'folder:' + n.trim(); renderGallery(); } } }, icon('pencil')),
+        h('button', { class: 'icon-btn sm', title: 'Delete folder (pictures stay)', onclick: async () => { if (await confirmDialog('Delete folder “' + nm + '”?', 'The pictures are kept, just not filed.', 'Delete folder')) { await api('folder_delete', nm); G.filter = 'all'; renderGallery(); } } }, icon('trash'))));
+    }
+  };
   const paint = () => {
-    const f = filtered(); grid.replaceChildren(); count.textContent = `${f.length} ${f.length === 1 ? 'image' : 'images'}${G.q ? ' found' : ''}`;
+    const f = galItems(); grid.replaceChildren(); count.textContent = `${f.length} ${f.length === 1 ? 'image' : 'images'}${G.q ? ' found' : ''}`;
     if (!f.length) { grid.replaceChildren(galleryEmpty()); return; }
     let last = '';
     f.forEach((it, n) => {
       const g = it.ts ? groupLabel(it.ts) : 'Older'; if (g !== last) { grid.append(h('div', { class: 'gal-group' }, g)); last = g; }
-      const im = h('img', { alt: it.prompt, loading: 'lazy' }); const card = h('button', { class: 'gal-card', style: `--d:${Math.min(n, 12) * 35}ms`, title: it.prompt, onclick: () => lightbox(it.id, it.prompt, { list: f, index: n }) }, im, h('span', { class: 'gal-cap' }, it.prompt));
+      const im = h('img', { alt: it.prompt, loading: 'lazy', draggable: 'false' });
+      const heart = h('span', { class: 'gal-heart' + (it.fav ? ' on' : ''), role: 'button', title: it.fav ? 'Remove from favorites' : 'Add to favorites', onclick: async e => { e.stopPropagation(); it.fav = !it.fav; await api('image_fav', it.id, it.fav); heart.classList.toggle('on', it.fav); heart.title = it.fav ? 'Remove from favorites' : 'Add to favorites'; paintChips(); if (G.filter === 'fav') paint(); } }, icon('heart'));
+      const card = h('button', { class: 'gal-card', draggable: 'true', style: `--d:${Math.min(n, 12) * 35}ms`, title: it.prompt, onclick: () => lightbox(it.id, it.prompt, { list: f, index: n }), ondragstart: e => { e.dataTransfer.setData('text/plain', it.id); e.dataTransfer.effectAllowed = 'move'; card.classList.add('dragging'); }, ondragend: () => card.classList.remove('dragging') },
+        im, heart, it.folder ? h('span', { class: 'gal-folder' }, icon('folder'), it.folder) : null, h('span', { class: 'gal-cap' }, it.prompt));
       card.append(h('span', { class: 'gal-shimmer' })); grid.append(card); lazyThumb(card, im, it.id);
     });
   };
   q.addEventListener('input', () => { G.q = q.value; paint(); });
-  root.replaceChildren(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Images'), h('p', {}, 'Everything you’ve made with Ovid, on this computer.')), h('div', { class: 'gal-tools' }, count, q)), grid);
-  paint();
+  root.replaceChildren(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Images'), h('p', {}, 'Everything you’ve made with Ovid, on this computer. Heart your favorites and drag pictures into folders.')), h('div', { class: 'gal-tools' }, count, q)), chips, grid);
+  paintChips(); paint();
 }
-function filtered() { const q = G.q.toLowerCase().trim(); return G.items.filter(i => !q || (i.prompt + ' ' + (i.chat_title || '')).toLowerCase().includes(q)); }
 function galleryEmpty() {
-  return h('div', { class: 'gal-empty' }, h('div', { class: 'big-logo' }, icon('image')), h('h2', {}, G.q ? 'Nothing matches that.' : 'No images yet'), h('p', {}, G.q ? 'Try fewer words.' : 'Ask for one in chat: “draw me Daedalus at sunrise” or /image …'),
-    G.q ? null : h('button', { class: 'btn primary', onclick: () => { S.imageMode = true; newChat(); updateComposer(); } }, icon('wand'), 'Make my first image'));
+  const filtered = G.q || G.filter !== 'all';
+  return h('div', { class: 'gal-empty' }, h('div', { class: 'big-logo' }, icon(G.filter === 'fav' ? 'heart' : 'image')), h('h2', {}, G.q ? 'Nothing matches that.' : G.filter === 'fav' ? 'No favorites yet' : filtered ? 'This folder is empty' : 'No images yet'),
+    h('p', {}, G.q ? 'Try fewer words.' : G.filter === 'fav' ? 'Click the heart on a picture you love.' : filtered ? 'Drag pictures onto its tab above.' : 'Ask for one in chat: “draw me Daedalus at sunrise” or /image …'),
+    filtered ? null : h('button', { class: 'btn primary', onclick: () => { S.imageMode = true; newChat(); updateComposer(); } }, icon('wand'), 'Make my first image'));
 }
 const thumbObs = 'IntersectionObserver' in window ? new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { thumbObs.unobserve(e.target); e.target._go(); } }), { rootMargin: '300px' }) : null;
 function lazyThumb(card, im, id) {
@@ -148,23 +187,31 @@ function lazyThumb(card, im, id) {
   if (thumbObs) thumbObs.observe(card); else card._go();
 }
 
-// ---------------------------------------------------------------- lightbox (with arrows, used in chat and gallery)
+// ---------------------------------------------------------------- lightbox (arrows, favorites, folders; used in chat and gallery)
 function lightbox(id, prompt, opt = {}) {
   if (window._lbOff) window._lbOff();
   const list = opt.list || [{ id, prompt }]; let i = opt.index || 0; const root = $('#modal-root');
   const im = h('img', { class: 'lb-img', alt: '' }), cap = h('div', { class: 'lb-cap' }), meta = h('small', { class: 'lb-meta' }), count = h('small', { class: 'lb-count' });
   const close = () => { document.removeEventListener('keydown', key, true); root.replaceChildren(); };
-  const cur = () => list[i];
+  const cur = () => list[i], inGallery = !!opt.list;
+  const heart = h('button', { class: 'btn heart', onclick: async () => { const it = cur(); it.fav = !it.fav; await api('image_fav', it.id, it.fav); paintHeart(); } }, icon('heart'), h('span', {}, 'Favorite'));
+  const paintHeart = () => { heart.classList.toggle('on', !!cur().fav); $('span', heart).textContent = cur().fav ? 'Favorited' : 'Favorite'; };
+  const folderSel = h('select', { class: 'inp lb-folder', title: 'Move to a folder', onchange: async () => {
+    const it = cur(); let v = folderSel.value;
+    if (v === '__new') { v = (await promptDialog('New folder', '')) || ''; v = v.trim(); if (!v) { fillFolders(); return; } }
+    await api('image_move', it.id, v === '__none' ? '' : v); it.folder = v === '__none' ? '' : v; if (!G.folders.some(f => f.name === it.folder) && it.folder) G.folders.push({ name: it.folder, count: 1 }); fillFolders(); toast(it.folder ? 'Moved to ' + it.folder : 'Taken out of its folder'); } });
+  const fillFolders = () => { const it = cur(); folderSel.replaceChildren(h('option', { value: '__none' }, it.folder ? 'No folder' : 'Move to folder…'), ...G.folders.map(f => h('option', { value: f.name }, f.name)), h('option', { value: '__new' }, 'New folder…')); folderSel.value = it.folder || '__none'; };
   async function show() {
     const it = cur(); cap.textContent = it.prompt || ''; count.textContent = list.length > 1 ? `${i + 1} / ${list.length}` : '';
     meta.textContent = [it.chat_title ? 'From “' + it.chat_title + '”' : '', it.ts ? fmtDate(it.ts) : ''].filter(Boolean).join(' · ');
+    if (inGallery) { paintHeart(); fillFolders(); }
     im.classList.add('loading'); const u = await loadImg(it.id); if (cur() === it) { im.src = u || ''; im.classList.remove('loading'); }
   }
   const go = d => { if (list.length < 2) return; i = (i + d + list.length) % list.length; show(); };
-  function key(e) { if (e.key === 'ArrowRight') { e.preventDefault(); go(1); } else if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); } else if (e.key === 'Escape') { e.stopPropagation(); close(); } }
+  function key(e) { if (e.key === 'ArrowRight') { e.preventDefault(); go(1); } else if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); } else if (e.key === 'Escape') { e.stopPropagation(); close(); } else if ((e.key === 'f' || e.key === 'F') && inGallery && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) { heart.click(); } }
   document.addEventListener('keydown', key, true); window._lbOff = () => document.removeEventListener('keydown', key, true);
-  const inGallery = !!opt.list;
   const acts = h('div', { class: 'lb-acts' },
+    inGallery ? heart : null, inGallery ? folderSel : null,
     h('button', { class: 'btn', onclick: async () => { const r = await api('image_save', cur().id); toast(r.error || 'Saved to ' + r.path); } }, icon('download'), 'Save'),
     h('button', { class: 'btn', onclick: () => copyText(cur().prompt || '') }, icon('copy'), 'Copy prompt'),
     inGallery ? h('button', { class: 'btn', onclick: () => { const it = cur(); close(); S.imageMode = true; newChat(); $('#input').value = it.prompt; autoGrow(); } }, icon('wand'), 'Make another') : null,
@@ -178,4 +225,30 @@ function lightbox(id, prompt, opt = {}) {
   const next = list.length > 1 ? h('button', { class: 'lb-nav r', title: 'Next (→)', onclick: e => { e.stopPropagation(); go(1); } }, icon('chevron')) : null;
   root.replaceChildren(h('div', { class: 'scrim', onmousedown: e => { if (e.target.classList.contains('scrim')) close(); } }, h('div', { class: 'lb' }, h('div', { class: 'lb-stage' }, prev, im, next), cap, h('div', { class: 'lb-foot' }, meta, count), acts)));
   show();
+}
+
+// ---------------------------------------------------------------- your documents in the library
+async function renderDocs() {
+  const card = $('#docs-card'); if (!card) return;
+  const docs = await api('docs_list'); if (!card.isConnected) return;
+  const input = h('input', { type: 'file', multiple: true, accept: '.pdf,.docx,.txt,.md,.markdown', class: 'hidden' });
+  const zone = h('div', { class: 'dropzone', tabindex: 0, role: 'button', onclick: () => input.click(), onkeydown: e => { if (e.key === 'Enter') input.click(); } }, icon('download'), h('b', {}, 'Add PDFs, Word or text files'), h('small', {}, 'Drop them here or click. They stay on this computer.'));
+  const status = h('div', { class: 'doc-status' });
+  const upload = async files => {
+    for (const f of files) {
+      status.replaceChildren(h('span', { class: 'spin' }), `Reading ${f.name}…`);
+      if (f.size > 40 * 1024 * 1024) { toast(f.name + ' is bigger than 40 MB', 'bad'); continue; }
+      const b64 = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.readAsDataURL(f); });
+      const r = await api('docs_add', f.name, b64);
+      if (r.error) toast(r.error, 'bad'); else toast(`Added ${f.name}: ${r.doc.chunks} pieces`);
+    }
+    renderDocs();
+  };
+  input.addEventListener('change', () => upload([...input.files]));
+  ['dragenter', 'dragover'].forEach(ev => zone.addEventListener(ev, e => { e.preventDefault(); zone.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => zone.addEventListener(ev, e => { e.preventDefault(); zone.classList.remove('over'); }));
+  zone.addEventListener('drop', e => upload([...e.dataTransfer.files]));
+  card.replaceChildren(h('h3', {}, icon('folder'), 'Your documents'), h('p', { class: 'sub' }, 'Ovid can look things up in your own readings: class handouts, vocab lists, essays. He quotes the passage and names the file.'), zone, input, status,
+    docs.length ? h('div', { class: 'doc-list' }, docs.map(d => h('div', { class: 'doc-item' }, icon('note'), h('div', { class: 'grow' }, h('b', {}, d.name), h('small', {}, `${d.chunks} pieces${d.pages ? ' · ' + d.pages + ' pages' : ''} · ${d.kb} KB · ${fmtDate(d.added)}`)),
+      h('button', { class: 'icon-btn sm', title: 'Remove this document', onclick: async () => { if (await confirmDialog('Remove “' + d.name + '”?', 'Ovid will forget it. Your original file is untouched.', 'Remove')) { await api('docs_remove', d.id); renderDocs(); toast('Removed'); } } }, icon('trash'))))) : null);
 }

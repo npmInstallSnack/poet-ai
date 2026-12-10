@@ -18,13 +18,13 @@ from pathlib import Path
 
 import torch
 
-from .. import ask
+from .. import ask, atlas as _atlas, latin as _latin, scansion as _scan
 from .. import qwen as Q
 from .. import tokenizer as T
 from ..model import GPT, GPTConfig, PRESETS
 from ..paths import CKPT, PROCESSED, RAW, ROOT
 from ..train import load_ckpt, pick_device
-from . import images, jobs, titles
+from . import docs, helper, images, jobs, stt, titles
 from .store import Store
 from .tts import Speaker, clean_for_speech
 
@@ -137,9 +137,25 @@ class Engine:
             if torch.backends.mps.is_available():
                 torch.mps.empty_cache()
             dev = pick_device(device)
-            self.model = Q.QwenChat(spec, dev)
+            want = self.store.settings().get("qwen_engine", "auto")
+            note, engine = "", "torch"
+            if want in ("auto", "mlx"):
+                from .. import qwen_mlx
+                ok, why = qwen_mlx.available()
+                if ok:
+                    try:
+                        self.model = qwen_mlx.QwenMLX(spec, dev)
+                        engine, dev = "mlx", "mlx"
+                    except Exception as e:                       # fall back to PyTorch rather than failing to load
+                        self.model = None
+                        note = f"MLX could not load it ({type(e).__name__}: {str(e)[:80]}); using PyTorch."
+                elif want == "mlx":
+                    note = why + " Using PyTorch."
+            if self.model is None:
+                self.model = Q.QwenChat(spec, dev)
             self.name, self.stage, self.device = name if name.startswith("base:") else spec, "qwen", dev
-            return {"ok": True, "name": self.name, "stage": "qwen", "device": str(dev), "params_m": round(self.model.num_params_m(), 1)}
+            return {"ok": True, "name": self.name, "stage": "qwen", "device": str(dev), "engine": engine, "note": note,
+                    "params_m": round(self.model.num_params_m(), 1)}
         except Exception as e:
             return {"error": f"could not load {name}: {e}"}
         finally:
@@ -294,6 +310,10 @@ class Api:
         self._engine = Engine(self._store)
         self._speaker = Speaker()
         self._img = images.ImageGen(self._store.root / "images")
+        self._cols = images.Collections(self._store.root / "images")
+        self._help: dict | None = None
+        self._help_gid = 0
+        self._help_cancel = False
         self._job: jobs.Job | None = None
         self._active = self._engine
         self._lock = threading.Lock()
@@ -569,17 +589,38 @@ class Api:
     def gallery(self) -> list[dict]:
         """Every picture you have made, newest first, with the words that made it and the chat it lives in."""
         out = []
+        info = self._cols.info()
+        fav, place = set(info["fav"]), info["in"]
         for c in self._store.list_chats():
             full = self._store.get_chat(c["id"]) or {}
             for i, m in enumerate(full.get("messages", [])):
                 for iid in m.get("images", []):
                     if self._img.path(iid):
                         out.append({"id": iid, "prompt": m.get("prompt", ""), "chat": c["id"], "chat_title": c["title"],
-                                    "ts": m.get("ts") or c["updated"], "index": i})
+                                    "ts": m.get("ts") or c["updated"], "index": i, "fav": iid in fav, "folder": place.get(iid, "")})
         return sorted(out, key=lambda x: -x["ts"])
+
+    def folders(self) -> dict:
+        return self._cols.info()
+
+    def image_fav(self, iid: str, on: bool) -> bool:
+        return self._cols.favorite(Path(iid).name, bool(on))
+
+    def image_move(self, iid: str, folder: str) -> str:
+        return self._cols.move(Path(iid).name, folder)
+
+    def folder_create(self, name: str) -> str:
+        return self._cols.create(name)
+
+    def folder_rename(self, old: str, new: str) -> bool:
+        return self._cols.rename_folder(old, new)
+
+    def folder_delete(self, name: str) -> bool:
+        return self._cols.delete_folder(name)
 
     def image_delete(self, iid: str) -> dict:
         self._img.delete(iid)
+        self._cols.forget(Path(iid).name)
         for c in self._store.list_chats():
             full = self._store.get_chat(c["id"]) or {}
             changed = False
@@ -608,6 +649,113 @@ class Api:
 
     def image_test(self) -> dict:
         return self._img.test(self._store.settings())
+
+    # ------------------------------------------------------------------ reading aids: Latin words, scansion, timeline and map
+    def latin_word(self, word: str) -> dict:
+        return _latin.lookup(word)
+
+    def scan(self, text: str, meter: str = "auto", start_odd: bool = True) -> list[dict]:
+        meter = meter if meter in ("auto", "hexameter", "pentameter", "elegiac") else "auto"
+        return _scan.scan_text((text or "")[:4000], meter, bool(start_odd))
+
+    def atlas(self, text: str) -> dict:
+        return _atlas.atlas(text or "")
+
+    # ------------------------------------------------------------------ your documents (PDF, Word, text) in the library
+    def docs_list(self) -> list[dict]:
+        return docs.list_docs()
+
+    def docs_add(self, name: str, b64: str) -> dict:
+        import base64
+        try:
+            d = docs.add(Path(name).name, base64.b64decode(b64.split(",")[-1]))
+        except Exception as e:
+            return {"error": str(e) if isinstance(e, RuntimeError) else f"{type(e).__name__}: {e}"}
+        self._engine.reset_library()
+        return {"ok": True, "doc": d}
+
+    def docs_remove(self, did: str) -> bool:
+        ok = docs.remove(did)
+        self._engine.reset_library()
+        return ok
+
+    # ------------------------------------------------------------------ microphone fallback
+    def transcribe(self, b64: str, mime: str = "audio/webm") -> dict:
+        import base64
+        try:
+            return stt.transcribe(base64.b64decode(b64.split(",")[-1]), mime, self._store.settings().get("stt_model", "base"))
+        except Exception as e:
+            return {"error": f"{type(e).__name__}: {e}"}
+
+    def speech_engines(self) -> list[str]:
+        return stt.engines()
+
+    def engine_info(self) -> dict:
+        from .. import qwen_mlx
+        ok, why = qwen_mlx.available()
+        return {"mlx": ok, "mlx_why": why, "speech": stt.engines(), "dictionary": _latin.ready(), "engine": getattr(self._engine.model, "device", None) if self._engine.stage == "qwen" else None}
+
+    # ------------------------------------------------------------------ the help bot (Settings, Helper)
+    def helper_catalog(self) -> list[dict]:
+        keep = ("id", "type", "label", "icon", "tab", "row", "choices", "min", "max", "step", "fmt", "key")
+        return [{k: c[k] for k in keep if k in c} for c in helper.CATALOG]
+
+    def helper_info(self) -> dict:
+        e = self._engine
+        qwen = e.model is not None and e.stage == "qwen" and hasattr(e.model, "complete")
+        return {"engine": "qwen" if qwen else "offline", "model": e.name if qwen else ""}
+
+    def helper_do(self, tag_id: str, value: str = "") -> dict:
+        r = helper.apply(self._store, tag_id, "" if value is None else str(value))
+        if r.get("ok") and r.get("key"):
+            r["settings"] = self._pub(self._store.settings())
+        return r
+
+    def helper_send(self, turns: list, text: str) -> dict:
+        text = (text or "").strip()[:1500]
+        if not text:
+            return {"error": "empty"}
+        if self._help and not self._help["done"]:
+            return {"error": "The helper is still typing."}
+        self._help_gid += 1
+        self._help_cancel = False
+        job = {"gid": self._help_gid, "text": "", "done": False, "error": None, "engine": self.helper_info()["engine"]}
+        self._help = job
+        clean = [(str(u)[:1500], str(a)[:1500]) for u, a in (turns or [])[-6:] if u and a]
+        threading.Thread(target=self._help_work, args=(job, clean, text), daemon=True).start()
+        return {"ok": True, "gid": job["gid"], "engine": job["engine"]}
+
+    def _help_work(self, job: dict, turns: list, text: str) -> None:
+        s = self._store.settings()
+        try:
+            e = self._engine
+            if job["engine"] == "qwen" and e._busy.acquire(blocking=False):
+                try:
+                    def on_text(t: str) -> None:
+                        job["text"] = t
+                    job["text"] = e.model.complete(helper.system_prompt(), turns + [(text, None)], s, on_text, lambda: self._help_cancel)
+                finally:
+                    e._busy.release()
+            else:
+                if job["engine"] == "qwen":
+                    job["engine"] = "offline"                     # Ovid is busy answering; do not queue behind him
+                reply = helper.offline_reply(text, s)
+                for i in range(0, len(reply) + 1, 6):             # a short typed-out feel, same polling path as Qwen
+                    if self._help_cancel:
+                        break
+                    job["text"] = reply[:i]
+                    time.sleep(0.012)
+                job["text"] = reply
+        except Exception as ex:
+            job["error"] = f"{type(ex).__name__}: {ex}"
+        job["done"] = True
+
+    def helper_poll(self) -> dict | None:
+        return dict(self._help) if self._help else None
+
+    def helper_stop(self) -> bool:
+        self._help_cancel = True
+        return True
 
     # ------------------------------------------------------------------ library
     def lib_search(self, query: str) -> dict:

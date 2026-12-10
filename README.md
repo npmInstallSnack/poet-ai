@@ -124,6 +124,19 @@ Settings has tabs: **General, Personalize, Chat, Images, Voice, Data**.
   later. A name you typed yourself is never overwritten. Turn either off in Personalize.
 * Press **?** for keyboard shortcuts (Cmd/Ctrl+K new chat, Cmd/Ctrl+1 to 4 switch tabs, Cmd/Ctrl+, settings).
 
+### Reading tools, voice, documents and the helper
+
+- **Poems** are laid out as verse; a Latin passage with its English shows side by side.
+- **Click any Latin word** in an answer for its dictionary entry (Whitaker's Words, from `data/raw/dict`). Turn off in Settings > Chat.
+- **Scansion lab**: the "Scan the Latin" button on a quoted poem, or type `/scan <line>` (or `/scan pent <line>`). It marks long/short syllables, feet, elisions and the caesura for hexameter and elegiac couplets.
+- **Timeline and map** appear under any answer that mentions a date (43 BC, AD 8, 17 CE) or a place: every mentioned date/place with a caption, plus the main events of Ovid's life and a map with the route to exile. Hover to link the two. Turn off in Settings > Chat.
+- **Microphone** (button by the message box): uses the browser's speech recognition when there is one, otherwise records and transcribes locally with `pip install mlx-whisper` (Mac) or `pip install faster-whisper`. Model size in Settings > Voice.
+- **Your documents**: Library > Your documents takes PDF, DOCX, TXT or MD; Ovid searches them like his own library and cites them. PDFs need `pip install pypdf`.
+- **Image favorites and folders**: heart an image, make folders, drag pictures onto a folder chip.
+- **Zoom**: Settings > General, or Cmd/Ctrl + / - / 0.
+- **MLX for Qwen** (Apple Silicon): `pip install mlx-lm`, then Settings > Qwen engine (Auto uses MLX when installed, else PyTorch).
+- **Helper** (Settings > Helper): chat about any setting or feature and ask it to change things. It writes tags like `[theme:dark]`; the app turns each into a clickable chip (toggle, slider, menu, or a jump to the setting). Uses your loaded Qwen model, or a built-in rule-based helper when none is loaded. Helper chats are not saved.
+
 ### Images (optional)
 
 Ovid can also draw. In the chat type `/image Daedalus and Icarus at sunrise`, press the **Image** button

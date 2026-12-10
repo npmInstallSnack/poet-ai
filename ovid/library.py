@@ -372,7 +372,7 @@ def note_entries(max_chunk: int = 420) -> list[Entry]:
     entries: list[Entry] = []
     if not LIBRARY_DIR.exists():
         return entries
-    for f in sorted(LIBRARY_DIR.glob("*.txt")):
+    for f in sorted(LIBRARY_DIR.rglob("*.txt")):          # also data/library/docs/ (your uploaded documents)
         for n, (meta, body, src) in enumerate(parse_notes(f.read_text(encoding="utf8"), f.stem)):
             kind = meta.get("kind", "note").lower()
             kind = kind if kind in ("note", "fact", "opinion", "essay") else "note"

@@ -1,2 +1,3 @@
 transformers
 peft
+mlx-lm; platform_system == 'Darwin'

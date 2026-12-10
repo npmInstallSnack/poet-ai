@@ -97,6 +97,7 @@ function applyPrefs() {
   const r = document.documentElement, s = S.settings;
   r.style.setProperty('--ts', String(s.text_size || 1)); r.dataset.font = s.reading_font || 'serif'; r.dataset.motion = s.motion || 'system';
   r.dataset.reduced = reduced() ? '1' : '0';
+  r.style.zoom = String(clamp(+s.zoom || 1, 0.8, 1.5));
 }
 motionQuery.addEventListener('change', applyPrefs);
 function typeText(el, text, speed = 26) {            // typewriter; instant when motion is reduced
@@ -234,10 +235,12 @@ function renderMessage(m, i, last) {
   const pending = !!m.pending;
   const bubble = h('div', { class: 'bubble' + (m.error ? ' error' : '') + (pending ? ' cursor' : '') }, m.error && !m.text ? m.error : m.text);
   if (pending && !m.text) bubble.replaceChildren(thinking(m));
+  if (!pending && m.text && !m.error) richInto(bubble, m.text, { checks: m.checks });
   const col = h('div', { class: 'bubble-col' }, h('div', { class: 'who' }, 'Ovid'), bubble);
   if (m.note) col.append(citeCard(m.note));
   if (m.images && m.images.length) col.append(imageGrid(m));
   if (m.checks && m.checks.length) col.append(checkChips(m.checks));
+  if (!pending && m.text && !m.error && S.settings.atlas !== false) { const slot = h('div', { class: 'atlas-slot' }); col.append(slot); fillAtlas(slot, m.text); }
   if (!pending) {
     const sp = actionBtn('speaker', 'Read aloud', () => toggleSpeak(i, m.text), 'speak'); sp.dataset.i = i;
     const acts = h('div', { class: 'actions' }, actionBtn('copy', 'Copy', () => copyText(m.text)), sp);
@@ -277,9 +280,17 @@ function checkChips(checks) {
 function citeCard(n) {
   const card = h('div', { class: 'cite' });
   const label = { poem_lat: 'Ovid, Latin', poem_eng: 'Ovid, English', poem_pair: 'Ovid, Latin and English', myth: 'Myth dictionary', stat: 'Computed', note: 'My notes', fact: 'My notes', opinion: 'Opinion', essay: 'Essay' }[n.kind] || n.kind;
-  card.append(h('button', { class: 'cite-head', onclick: () => card.classList.toggle('open') }, icon('book'), n.head, h('span', { class: 'meta' }, label)),
-    h('div', { class: 'cite-body' }, h('div', {}, `${n.source || 'library'} · match ${n.score} · coverage ${n.coverage} · words: ${(n.matched || []).join(', ')}`),
-      h('pre', {}, (n.body || '').split('\n').slice(1).join('\n'))));
+  const body = (n.body || '').split('\n').slice(1).join('\n');
+  let view;
+  const mp = body.match(/^\s*Latin:?\s*\n([\s\S]*?)\n\s*English:?\s*\n([\s\S]*)$/i);
+  const latin = n.kind === 'poem_lat' ? body : mp ? mp[1] : '';
+  view = mp ? bilingual(mp[1], mp[2]) : n.kind === 'poem_lat' ? bilingual(body, '(English translation not in this note)') : h('pre', {}, body);
+  const bar = h('div', { class: 'cite-bar' }, h('span', {}, `${n.source || 'library'} · match ${n.score} · coverage ${n.coverage} · words: ${(n.matched || []).join(', ')}`));
+  if (latin) {
+    const m = /lines?\s+(\d+)/i.exec(n.head || ''), isMet = /metamorph/i.test(n.head || '');
+    bar.append(h('button', { class: 'btn tiny', onclick: () => openScanLab(latin.trim(), { meter: isMet ? 'hexameter' : m ? 'elegiac' : 'auto', startOdd: !m || (+m[1]) % 2 === 1 }) }, icon('wave'), 'Scan the Latin'));
+  }
+  card.append(h('button', { class: 'cite-head', onclick: () => card.classList.toggle('open') }, icon('book'), n.head, h('span', { class: 'meta' }, label)), h('div', { class: 'cite-body' }, bar, view));
   return card;
 }
 function stuck() { const s = $('#scroller'); return s.scrollHeight - s.scrollTop - s.clientHeight < 140; }
@@ -298,6 +309,7 @@ function updateComposer() {
 function autoGrow() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(200, t.scrollHeight) + 'px'; updateComposer(); }
 async function send(text) {
   text = (text ?? $('#input').value).trim(); if (!text || S.busy) return;
+  if (/^\/scan\b/i.test(text)) { $('#input').value = ''; autoGrow(); openScanLab(text.replace(/^\/scan\s*/i, '')); return; }
   if (S.imageMode && !text.startsWith('/')) text = '/image ' + text;
   if (!S.loaded && !/^\s*\/(image|imagine|draw|img)\b/i.test(text)) { toast('Pick a model first', 'bad'); openModelMenu(); return; }
   $('#input').value = ''; autoGrow();
@@ -453,6 +465,9 @@ async function boot() {
     const mod = e.metaKey || e.ctrlKey;
     if (e.key === 'Escape') { if (S.busy) stopGen(); closePopovers(); if ($('#modal-root').children.length) $('#modal-root').replaceChildren(); }
     if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); newChat(); }
+    if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); setSetting({ zoom: clamp(Math.round(((+S.settings.zoom || 1) + 0.1) * 100) / 100, 0.8, 1.5) }); }
+    if (mod && e.key === '-') { e.preventDefault(); setSetting({ zoom: clamp(Math.round(((+S.settings.zoom || 1) - 0.1) * 100) / 100, 0.8, 1.5) }); }
+    if (mod && e.key === '0') { e.preventDefault(); setSetting({ zoom: 1 }); }
     if (mod && e.key.toLowerCase() === 'b') { e.preventDefault(); $('#app').classList.toggle('collapsed'); }
     if (mod && e.key === ',') { e.preventDefault(); openSettings(); }
     if (mod && /^[1-4]$/.test(e.key)) { e.preventDefault(); showView(['chat', 'gallery', 'train', 'library'][+e.key - 1]); }
@@ -461,7 +476,7 @@ async function boot() {
   });
   const ci = h('button', { class: 'chip', id: 'chip-image', title: 'Make an image instead of a text answer', onclick: () => { S.imageMode = !S.imageMode; updateComposer(); $('#input').focus(); } }, icon('image'), 'Image');
   $('#btn-send').before(ci);
-  autoGrow(); input.focus(); if (typeof bootExtras === 'function') bootExtras();
+  addMicButton(); autoGrow(); input.focus();
 }
 window.addEventListener('DOMContentLoaded', boot);
 
@@ -709,11 +724,11 @@ async function renderLibrary() {
   root.replaceChildren(h('div', { class: 'page' }, h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Library'), h('p', {}, 'Ovid looks things up here: his poems, the myth dictionary, computed facts, and notes you write yourself.')),
     h('button', { class: 'btn primary', onclick: () => noteEditor(null) }, icon('plus'), 'New note')),
     h('div', { class: 'lib-grid' },
-      h('div', {}, h('div', { class: 'card' }, h('h3', {}, icon('search'), 'Try a question'), h('p', { class: 'sub' }, 'Highlighted = the entry Ovid would actually quote. Others were close but not good enough.'), h('div', { style: 'display:flex;gap:8px' }, qi, h('button', { class: 'btn primary', onclick: run }, 'Search')), results)),
+      h('div', {}, h('div', { class: 'card', id: 'docs-card' }), h('div', { class: 'card' }, h('h3', {}, icon('search'), 'Try a question'), h('p', { class: 'sub' }, 'Highlighted = the entry Ovid would actually quote. Others were close but not good enough.'), h('div', { style: 'display:flex;gap:8px' }, qi, h('button', { class: 'btn primary', onclick: run }, 'Search')), results)),
       h('div', {}, h('div', { class: 'card' }, h('h3', {}, icon('note'), 'My notes'), h('p', { class: 'sub' }, 'Add facts or opinions. After saving, retrain with “Teach it to use the library” so the model learns to quote them; retrieval itself works immediately.'),
         mine.length ? mine.map(noteCard) : h('div', { class: 'empty-state' }, 'No notes yet. Add one: a fact, a story, an opinion.')),
         others.length ? h('div', { class: 'card' }, h('h3', {}, icon('book'), 'Built-in notes'), others.map(f => h('div', {}, h('div', { class: 'menu-label', style: 'padding-left:0' }, f.file), f.entries.map(e => noteCard(Object.assign({ editable: false }, e), 0))))) : null))));
-  if (LB.q) run();
+  renderDocs(); if (LB.q) run();
 }
 function paintResults(box, r) {
   box.replaceChildren(); if (r.error) { box.append(h('div', { class: 'notice' }, r.error)); return; }

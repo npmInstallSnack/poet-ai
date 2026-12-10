@@ -34,6 +34,11 @@ DEFAULTS = {
     "model_names": {},                                # your own display names for models: {file: name}
     # look and feel
     "text_size": 1.0, "reading_font": "serif", "motion": "system",   # motion: system | full | reduced
+    "zoom": 1.0,                                      # the whole interface, 0.8 to 1.5
+    "atlas": True,                                    # show the timeline and map under answers that mention a date or place
+    "latin_click": True,                              # click a Latin word for its dictionary entry
+    "qwen_engine": "auto",                            # auto | torch | mlx
+    "stt_model": "base",                              # tiny | base | small (offline speech-to-text, if you use the mic fallback)
 }
 
 

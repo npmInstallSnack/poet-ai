@@ -111,16 +111,61 @@ class QwenChat:
     def num_params_m(self) -> float:
         return self.num_params / 1e6
 
-    def prompt_ids(self, history: list, line: str, note: str | None, max_new: int, memory: int, extra: str = ""):
+    def prompt_list(self, history: list, line: str, note: str | None, max_new: int, memory: int, extra: str = "") -> list[int]:
         from .qwen_data import messages_for, render
         recent = list(history[-memory:]) if memory else []
         while True:
             turns = [(q, a, n) for q, a, n in recent] + [(line, None, note)]
             text = render(self.tok, messages_for(turns, self.system + extra, final_answer=False), generation_prompt=True)
-            ids = self.tok(text, add_special_tokens=False, return_tensors="pt")["input_ids"]
-            if not recent or ids.shape[1] + max_new <= self.ctx:
+            ids = self.tok(text, add_special_tokens=False)["input_ids"]
+            if not recent or len(ids) + max_new <= self.ctx:
                 return ids
             recent = recent[1:]
+
+    def prompt_ids(self, history: list, line: str, note: str | None, max_new: int, memory: int, extra: str = ""):
+        import torch
+        return torch.tensor([self.prompt_list(history, line, note, max_new, memory, extra)])
+
+    def complete(self, system: str, turns: list, s: dict, on_text=None, cancelled=lambda: False, max_new: int = 260) -> str:
+        """A chat with ANY system prompt (the help bot uses this); turns = [(user, assistant|None), ...], low temperature."""
+        import torch
+        from transformers import StoppingCriteria, StoppingCriteriaList
+        from transformers.generation.streamers import BaseStreamer
+        from .qwen_data import render
+        msgs = [{"role": "system", "content": system}]
+        for u, a in turns:
+            msgs.append({"role": "user", "content": u})
+            if a is not None:
+                msgs.append({"role": "assistant", "content": a})
+        ids = self.tok(render(self.tok, msgs, True), add_special_tokens=False, return_tensors="pt")["input_ids"].to(self.device)
+        out_ids: list[int] = []
+        tok = self.tok
+
+        class Stream(BaseStreamer):
+            first = True
+
+            def put(self, value):
+                if Stream.first:
+                    Stream.first = False
+                    return
+                out_ids.extend(int(x) for x in value.reshape(-1).tolist())
+                if on_text:
+                    text = tok.decode(out_ids, skip_special_tokens=True)
+                    if not text.endswith("�"):
+                        on_text(text)
+
+            def end(self):
+                pass
+
+        class Cancel(StoppingCriteria):
+            def __call__(self, input_ids, scores, **kw):
+                return torch.full((input_ids.shape[0],), bool(cancelled()), dtype=torch.bool, device=input_ids.device)
+
+        with torch.no_grad():
+            self.model.generate(input_ids=ids, attention_mask=torch.ones_like(ids), max_new_tokens=max_new, do_sample=True,
+                                temperature=0.2, top_p=0.9, top_k=40, eos_token_id=self.stop, pad_token_id=self.stop[0],
+                                streamer=Stream(), stopping_criteria=StoppingCriteriaList([Cancel()]))
+        return tok.decode(out_ids, skip_special_tokens=True).strip()
 
     def generate(self, history: list, line: str, note: str | None, s: dict, on_text=None, cancelled=lambda: False) -> str:
         import torch

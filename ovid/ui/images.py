@@ -307,3 +307,79 @@ class ImageGen:
                 return {"ok": False, "message": "Add your token first."}
             return {"ok": True, "message": "Settings look complete. The first image will show whether the key works."}
         return {"ok": False, "message": "Unknown backend."}
+
+
+class Collections:
+    """Favorites and folders for the gallery: {"fav": [ids], "folders": [names, in order], "in": {image id: folder name}}."""
+
+    def __init__(self, folder: Path):
+        self.f = folder / "collections.json"
+
+    def _load(self) -> dict:
+        try:
+            d = json.loads(self.f.read_text(encoding="utf8"))
+        except Exception:
+            d = {}
+        return {"fav": list(d.get("fav", [])), "folders": list(d.get("folders", [])), "in": dict(d.get("in", {}))}
+
+    def _save(self, d: dict) -> None:
+        self.f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf8")
+        tmp.replace(self.f)
+
+    def info(self) -> dict:
+        d = self._load()
+        counts = {n: sum(1 for v in d["in"].values() if v == n) for n in d["folders"]}
+        return {"fav": d["fav"], "folders": [{"name": n, "count": counts[n]} for n in d["folders"]], "in": d["in"]}
+
+    def favorite(self, iid: str, on: bool) -> bool:
+        d = self._load()
+        d["fav"] = [x for x in d["fav"] if x != iid] + ([iid] if on else [])
+        self._save(d)
+        return on
+
+    def move(self, iid: str, folder: str) -> str:
+        folder = re.sub(r"\s+", " ", (folder or "").strip())[:40]
+        d = self._load()
+        if folder:
+            if folder not in d["folders"]:
+                d["folders"].append(folder)
+            d["in"][iid] = folder
+        else:
+            d["in"].pop(iid, None)
+        self._save(d)
+        return folder
+
+    def create(self, name: str) -> str:
+        name = re.sub(r"\s+", " ", (name or "").strip())[:40]
+        d = self._load()
+        if name and name not in d["folders"]:
+            d["folders"].append(name)
+            self._save(d)
+        return name
+
+    def rename_folder(self, old: str, new: str) -> bool:
+        new = re.sub(r"\s+", " ", (new or "").strip())[:40]
+        d = self._load()
+        if old not in d["folders"] or not new or (new in d["folders"] and new != old):
+            return False
+        d["folders"] = [new if n == old else n for n in d["folders"]]
+        d["in"] = {k: (new if v == old else v) for k, v in d["in"].items()}
+        self._save(d)
+        return True
+
+    def delete_folder(self, name: str) -> bool:
+        d = self._load()
+        if name not in d["folders"]:
+            return False
+        d["folders"] = [n for n in d["folders"] if n != name]
+        d["in"] = {k: v for k, v in d["in"].items() if v != name}          # the pictures stay, just unfiled
+        self._save(d)
+        return True
+
+    def forget(self, iid: str) -> None:
+        d = self._load()
+        d["fav"] = [x for x in d["fav"] if x != iid]
+        d["in"].pop(iid, None)
+        self._save(d)

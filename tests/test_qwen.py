@@ -1,0 +1,117 @@
+"""Qwen path, tested with a tiny random Qwen2 built on the fly (no download, CPU, a few seconds)."""
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("transformers")
+pytest.importorskip("peft")
+
+CHATML = ("{% for m in messages %}{{'<|im_start|>' + m['role'] + '\\n' + m['content'] + '<|im_end|>' + '\\n'}}{% endfor %}"
+          "{% if add_generation_prompt %}{{'<|im_start|>assistant\\n'}}{% endif %}")
+SPECIAL = ["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
+
+
+@pytest.fixture(scope="module")
+def tiny(tmp_path_factory):
+    from tokenizers import Tokenizer, models, pre_tokenizers, decoders, trainers
+    from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
+    d = tmp_path_factory.mktemp("tinyqwen")
+    tk = Tokenizer(models.BPE())
+    tk.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tk.decoder = decoders.ByteLevel()
+    text = ["Were you exiled? Yes, I was. I begged Augustus for mercy. Why? Because of a poem and a mistake."] * 50
+    tk.train_from_iterator(text, trainers.BpeTrainer(vocab_size=300, special_tokens=SPECIAL, initial_alphabet=pre_tokenizers.ByteLevel.alphabet()))
+    fast = PreTrainedTokenizerFast(tokenizer_object=tk, eos_token="<|im_end|>", pad_token="<|endoftext|>", chat_template=CHATML)
+    fast.save_pretrained(d)
+    cfg = Qwen2Config(vocab_size=len(fast), hidden_size=32, intermediate_size=64, num_hidden_layers=2, num_attention_heads=4,
+                      num_key_value_heads=2, max_position_embeddings=512, eos_token_id=fast.eos_token_id, pad_token_id=fast.pad_token_id)
+    Qwen2ForCausalLM(cfg).save_pretrained(d)
+    return d
+
+
+def test_encode_masks_only_ovids_answers(tiny):
+    from transformers import AutoTokenizer
+    from ovid import qwen_data as D
+    tok = AutoTokenizer.from_pretrained(tiny)
+    ids, mask = D.encode(tok, [("Were you exiled?", "Yes, I was."), ("Why?", "A poem and a mistake.", "note text")], 4000)
+    shown = tok.decode([i for i, m in zip(ids, mask) if m])
+    assert "Yes, I was." in shown and "A poem and a mistake." in shown and "<|im_end|>" in shown
+    assert "Were you exiled" not in shown and "note text" not in shown and "system" not in shown
+    assert D.encode(tok, [("Were you exiled?", "Yes " * 500)], 1000) is None                      # too long -> skipped
+    p = D.render(tok, D.messages_for([("Hi", None, "N")], final_answer=False), True)
+    assert p.endswith("<|im_start|>assistant\n") and "[Library note]\nN" in p
+
+
+def test_lora_training_saves_and_chat_loads(tiny, tmp_path, monkeypatch, capsys):
+    from ovid import qwen as Q, qwen_data as D, qwen_train as QT
+    monkeypatch.setattr(Q, "CKPT", tmp_path); monkeypatch.setattr(QT, "CKPT", tmp_path)
+    data = {"persona": [{"turns": [["Were you exiled?", "Yes, I was. I begged Augustus."]], "group": f"p{i}"} for i in range(30)],
+            "threads": [{"turns": [["Were you exiled?", "Yes."], ["Why?", "A poem and a mistake."]], "group": f"t{i}"} for i in range(20)]}
+    cache = tmp_path / "cache.json"; cache.write_text(json.dumps({"key": {"seed": 1, "library": False, "holdout": 0.1}, "data": data}))
+    monkeypatch.setattr(D, "CACHE", cache)
+    QT.main(["--base", str(tiny), "--name", "t-ovid", "--steps", "6", "--batch-size", "2", "--grad-accum", "2", "--max-len", "1800",
+             "--rank", "4", "--eval-every", "3", "--log-every", "2", "--device", "cpu", "--seed", "1", "--no-library"])
+    out = capsys.readouterr().out
+    assert re.search(r"=== stage: sft\s+preset: qwen\s+device: cpu\s+precision: fp32", out)           # the app's log parser needs these
+    assert re.search(r"step\s+\d+/6 \| loss [\d.]+ \| lr [\d.e+-]+ \| [\d.]+s/step \| [\d.]+k tok/s.*?\| [\d.]+ min", out)
+    assert re.search(r">> val mix [\d.]+", out) and re.search(r"final val mix [\d.]+", out)
+    d = tmp_path / "t-ovid"
+    assert (d / "adapter_config.json").exists() and (d / Q.META).exists() and not (tmp_path / "t-ovid.training").exists()
+    meta = Q.read_meta(d); assert meta["steps"] == 6 and meta["base"] == str(tiny)
+    # chat with it
+    m = Q.QwenChat("t-ovid", __import__("torch").device("cpu"))
+    got = []
+    s = {"temperature": 0.7, "top_k": 20, "top_p": 0.9, "repetition": 1.1, "max_len": 12, "memory": 4}
+    text = m.generate([("Hi", "Salve.", None)], "Were you exiled?", "Born at Sulmo\nI was born at Sulmo.", s, on_text=got.append)
+    assert isinstance(text, str) and got
+    cancel = m.generate([], "Hello", None, {**s, "max_len": 50}, cancelled=lambda: True)               # stop button
+    assert len(cancel) <= len(text) + 80
+    # retraining keeps the old one as _prev
+    QT.main(["--base", str(tiny), "--name", "t-ovid", "--steps", "2", "--batch-size", "2", "--grad-accum", "1", "--max-len", "1800",
+             "--rank", "4", "--eval-every", "2", "--log-every", "1", "--device", "cpu", "--no-library"])
+    assert (tmp_path / "t-ovid_prev").exists() and (tmp_path / "t-ovid").exists()
+
+
+def test_app_lists_loads_and_chats_with_a_qwen(tiny, tmp_path, monkeypatch):
+    import time
+    from ovid import qwen as Q, qwen_data as D, qwen_train as QT
+    from ovid.ui import backend, store
+    for mod in (Q, QT, backend):
+        monkeypatch.setattr(mod, "CKPT", tmp_path)
+    data = {"persona": [{"turns": [["Were you exiled?", "Yes, I was."]], "group": f"p{i}"} for i in range(20)]}
+    cache = tmp_path / "cache.json"; cache.write_text(json.dumps({"key": {"seed": 1, "library": False, "holdout": 0.1}, "data": data}))
+    monkeypatch.setattr(D, "CACHE", cache)
+    QT.main(["--base", str(tiny), "--name", "ovid-test", "--steps", "2", "--batch-size", "1", "--grad-accum", "1", "--max-len", "1800",
+             "--rank", "4", "--eval-every", "2", "--log-every", "1", "--device", "cpu", "--no-library"])
+    api = backend.Api(store.Store(tmp_path / "app"))
+    time.sleep(0.5)
+    ms = [m for m in api.models() if m["stage"] == "qwen"]
+    assert [m["file"] for m in ms] == ["ovid-test"] and ms[0]["kind"] == "Qwen fine-tune" and ms[0]["step"] == 2
+    r = api.load_model("ovid-test"); assert r.get("ok"), r
+    assert api.state()["stage"] == "qwen" and api.state()["loaded"] == "ovid-test"
+    api.settings({"max_len": 8, "library": False})
+    r = api.send("", "Were you exiled?"); assert r["ok"], r
+    for _ in range(400):
+        g = api.poll()["gen"]
+        if g and g["done"]: break
+        time.sleep(0.05)
+    assert not g["error"], g
+    m = api.chat(r["chat"]["id"])["messages"][-1]
+    assert "pending" not in m and m["stats"]["tokens"] >= 0
+
+
+def test_qwen_build_commands(tmp_path, tiny):
+    from ovid.ui import backend, store
+    api = backend.Api(store.Store(tmp_path))
+    r = api.train_preview({"mode": "qwen_train", "base": str(tiny), "steps": 123, "rank": 8, "name": "my model!", "rank_bad": 1,
+                           "steps_ignored": 9, "batch_size": 99999, "dialogue": True, "library": False})
+    cmd = r["commands"][0]
+    assert "qwen train" in cmd and "--steps 123" in cmd and "--rank 8" in cmd and "--name my-model" in cmd
+    assert "--batch-size 64" in cmd and "--dialogue" in cmd and "--no-library" in cmd              # clamped / switches
+    assert "error" in api.train_preview({"mode": "qwen_train", "base": "-evil"})
+    assert "error" in api.train_preview({"mode": "qwen_train", "base": "Qwen/NotDownloaded-1B"})  # must download first
+    assert "qwen download" in api.train_preview({"mode": "qwen_download", "base": "Qwen/Qwen2.5-0.5B-Instruct"})["commands"][0]
+    opts = api.train_options()["qwen"]
+    assert opts["installed"] and [b["id"] for b in opts["bases"]][1] == "Qwen/Qwen2.5-1.5B-Instruct"

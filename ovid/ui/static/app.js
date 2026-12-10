@@ -73,6 +73,8 @@ const S = {
   busy: false, imageMode: false, gen: null, speaking: null, nativeTTS: false, demo: false, data: {}, voices: [], search: '', pendingIdx: null,
 };
 
+const isChat = () => S.stage === 'sft' || S.stage === 'qwen';
+const modelName = f => { const m = S.models.find(x => x.file === f); return m ? (m.label || m.file.replace('.pt', '')) : String(f || '').replace('.pt', ''); };
 function toast(msg, kind = '') {
   const t = h('div', { class: 'toast ' + kind }, msg); $('#toasts').append(t);
   setTimeout(() => { t.style.opacity = 0; t.style.transition = 'opacity .3s'; setTimeout(() => t.remove(), 300); }, 2600);
@@ -143,7 +145,7 @@ function renderThread(jump = false) {
 }
 function emptyState() {
   const noModel = !S.loaded;
-  const raw = S.loaded && S.stage !== 'sft';
+  const raw = S.loaded && !isChat();
   return h('div', { class: 'empty' },
     h('div', { class: 'big-logo' }, icon('leaf')),
     h('h1', {}, 'Salve. Ask Ovid anything.'),
@@ -212,11 +214,11 @@ function scrollDown(instant = false) { const s = $('#scroller'); s.style.scrollB
 function updateComposer() {
   const btn = $('#btn-send'); btn.replaceChildren(icon(S.busy ? 'stop' : 'send')); btn.classList.toggle('stop', S.busy);
   btn.disabled = !S.busy && !$('#input').value.trim(); btn.title = S.busy ? 'Stop (Esc)' : 'Send (Enter)';
-  $('#input').placeholder = S.imageMode ? 'Describe an image…' : S.loaded && S.stage !== 'sft' ? 'Type the start of a poem…' : 'Ask Ovid anything…';
+  $('#input').placeholder = S.imageMode ? 'Describe an image…' : S.loaded && !isChat() ? 'Type the start of a poem…' : 'Ask Ovid anything…';
   const ci = $('#chip-image'); if (ci) ci.classList.toggle('on', S.imageMode);
-  const lib = S.settings.library && S.stage === 'sft';
-  $('#hint').textContent = S.loaded ? `${S.loaded.replace('.pt', '')} · library ${lib ? 'on' : 'off'} · Enter to send, Shift+Enter for a new line` : 'No model loaded';
-  const chip = $('#chip-library'); chip.classList.toggle('on', !!S.settings.library); chip.style.display = S.stage === 'sft' || !S.loaded ? '' : 'none';
+  const lib = S.settings.library && isChat();
+  $('#hint').textContent = S.loaded ? `${modelName(S.loaded)} · library ${lib ? 'on' : 'off'} · Enter to send, Shift+Enter for a new line` : 'No model loaded';
+  const chip = $('#chip-library'); chip.classList.toggle('on', !!S.settings.library); chip.style.display = isChat() || !S.loaded ? '' : 'none';
 }
 function autoGrow() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(200, t.scrollHeight) + 'px'; updateComposer(); }
 async function send(text) {
@@ -274,7 +276,7 @@ function stopSpeak() { S.speaking = null; api('stop_speaking'); if ('speechSynth
 // ---------------------------------------------------------------- top bar, popovers, dialogs
 function paintTop() {
   const m = S.models.find(x => x.file === S.loaded);
-  $('#model-label').textContent = m ? `${m.preset} · ${m.kind.replace(' model', '').toLowerCase()}${m.params_m ? ' · ' + m.params_m + 'M' : ''}` : (S.models.length ? 'Choose a model' : 'No model');
+  $('#model-label').textContent = m ? `${m.preset} · ${m.kind.replace(' model', '').toLowerCase()}${m.params_m ? ' · ' + (m.params_m >= 1000 ? (m.params_m / 1000).toFixed(1) + 'B' : m.params_m + 'M') : ''}` : (S.models.length ? 'Choose a model' : 'No model');
   $('#model-dot').className = 'dot' + (S.loaded ? ' on' : '');
   $('#top-title').textContent = S.view === 'chat' ? (S.chat ? S.chat.title : 'New chat') : '';
   $('#top-title').style.visibility = S.view === 'chat' ? 'visible' : 'hidden';
@@ -292,14 +294,14 @@ function popover(anchor, content, align = 'left') {
 }
 function openModelMenu() {
   const rows = [];
-  const groups = [['Chat models', m => m.stage === 'sft' && m.kind === 'Chat model'], ['Base models (continue your text)', m => m.stage === 'pretrain'], ['Other', m => !(m.stage === 'sft' && m.kind === 'Chat model') && m.stage !== 'pretrain']];
+  const groups = [['Chat models (from scratch)', m => m.stage === 'sft' && m.kind === 'Chat model'], ['Qwen (pretrained, fine-tuned into Ovid)', m => m.stage === 'qwen'], ['Base models (continue your text)', m => m.stage === 'pretrain'], ['Other', m => !(m.stage === 'sft' && m.kind === 'Chat model') && m.stage !== 'pretrain' && m.stage !== 'qwen']];
   for (const [label, f] of groups) {
     const ms = S.models.filter(f); if (!ms.length) continue; rows.push(h('div', { class: 'menu-label' }, label));
     for (const m of ms) rows.push(h('button', { class: 'menu-item' + (m.file === S.loaded ? ' sel' : ''), onclick: () => chooseModel(m.file) },
       h('span', { class: 'dot' + (m.file === S.loaded ? ' on' : '') }),
-      h('span', { class: 'grow' }, h('div', { class: 'name' }, m.file.replace('.pt', '')),
-        h('div', { class: 'sub' }, m.error ? 'unreadable file' : [m.params_m ? m.params_m + 'M params' : '', m.step != null ? 'step ' + m.step : '', m.val != null ? 'val ' + (+m.val).toFixed(2) : '', m.size_mb + ' MB'].filter(Boolean).join(' · '))),
-      h('span', { class: 'badge ' + (m.stage === 'sft' ? 'accent' : '') }, m.stage === 'sft' ? 'chat' : m.stage === 'pretrain' ? 'base' : 'file')));
+      h('span', { class: 'grow' }, h('div', { class: 'name' }, m.label || m.file.replace('.pt', '')),
+        h('div', { class: 'sub' }, m.error ? 'unreadable file' : [m.params_m ? (m.params_m >= 1000 ? (m.params_m / 1000).toFixed(1) + 'B' : m.params_m + 'M') + ' params' : '', m.step != null ? 'step ' + m.step : '', m.val != null ? 'val ' + (+m.val).toFixed(2) : '', m.size_mb + ' MB'].filter(Boolean).join(' · '))),
+      h('span', { class: 'badge ' + (m.stage === 'sft' || m.stage === 'qwen' ? 'accent' : '') }, m.stage === 'sft' ? 'chat' : m.stage === 'qwen' ? 'qwen' : m.stage === 'pretrain' ? 'base' : 'file')));
   }
   if (!rows.length) rows.push(h('div', { class: 'empty-state' }, 'No checkpoints yet.'));
   rows.push(h('div', { class: 'menu-sep' }), h('button', { class: 'menu-item', onclick: () => { closePopovers(); showView('train'); } }, icon('cpu'), h('span', { class: 'grow name' }, 'Train a new model…')),
@@ -308,9 +310,9 @@ function openModelMenu() {
 }
 async function chooseModel(file) {
   closePopovers(); if (S.busy) return toast('Wait for Ovid to finish first', 'bad');
-  $('#model-dot').className = 'dot busy'; $('#model-label').textContent = 'Loading ' + file.replace('.pt', '') + '…';
+  $('#model-dot').className = 'dot busy'; $('#model-label').textContent = 'Loading ' + modelName(file) + '… (a big model takes a moment)';
   const r = await api('load_model', file);
-  if (r.error) { toast(r.error, 'bad'); } else { toast(`Loaded ${file.replace('.pt', '')} on ${r.device}`); }
+  if (r.error) { toast(r.error, 'bad'); } else { toast(`Loaded ${modelName(file)} on ${r.device}`); }
   await refreshState(); renderThread();
 }
 function confirmDialog(title, text, ok = 'OK') {
@@ -441,17 +443,22 @@ window.addEventListener('DOMContentLoaded', boot);
 const TP_DEFAULT = { mode: 'chat', preset: 'medium', pretrain_steps: 6000, sft_steps: 2500, lr: 0.001, batch_size: 32, grad_accum: 1, warmup: 0.03,
   device: 'auto', precision: 'auto', block_size: 0, eval_every: 500, eval_every_chat: 250, log_every: 50, seed: 1337, max_minutes: 0, replicas: 1, sync_every: 50,
   avg_params_only: false, resume: false, from_sft: false, skip_prepare: false, library: true, library_holdout: 0.1, sft_holdout: 0 };
-const T = { opts: null, tp: Object.assign({}, TP_DEFAULT, JSON.parse(localStorage.getItem('ovid.tp') || '{}')), job: null, pts: [], evs: [], lines: 0, runs: [], viewRun: null, timer: null, previewTimer: null };
+const QP_DEFAULT = { base: 'Qwen/Qwen2.5-1.5B-Instruct', name: '', steps: 400, lr: 0.0002, warmup: 0.05, batch_size: 2, grad_accum: 8, max_len: 640, rank: 16, alpha: 32, dropout: 0.05,
+  targets: 'all', eval_every: 100, log_every: 10, val_frac: 0.05, seed: 1337, max_minutes: 0, device: 'auto', precision: 'auto', grad_checkpoint: false, library: true,
+  library_holdout: 0.1, dialogue: false, rebuild_data: false, from_adapter: '' };
+const T = { opts: null, family: localStorage.getItem('ovid.family') || 'scratch', qp: Object.assign({}, QP_DEFAULT, JSON.parse(localStorage.getItem('ovid.qp') || '{}')), tp: Object.assign({}, TP_DEFAULT, JSON.parse(localStorage.getItem('ovid.tp') || '{}')), job: null, pts: [], evs: [], lines: 0, runs: [], viewRun: null, timer: null, previewTimer: null };
 
+const PS = () => (T.family === 'qwen' ? T.qp : T.tp), PD = () => (T.family === 'qwen' ? QP_DEFAULT : TP_DEFAULT);
 function tnum(key, label, hint, o = {}) {
-  const inp = h('input', { class: 'inp num', type: 'number', step: o.step || 'any', min: o.min, max: o.max, value: T.tp[key], style: 'width:100%;text-align:left' });
-  inp.addEventListener('change', () => { const v = parseFloat(inp.value); T.tp[key] = Number.isFinite(v) ? v : TP_DEFAULT[key]; inp.value = T.tp[key]; saveTP(); });
+  const inp = h('input', { class: 'inp num', type: 'number', step: o.step || 'any', min: o.min, max: o.max, value: PS()[key], style: 'width:100%;text-align:left' });
+  inp.addEventListener('change', () => { const v = parseFloat(inp.value); PS()[key] = Number.isFinite(v) ? v : PD()[key]; inp.value = PS()[key]; saveTP(); });
   return h('div', { class: 'field' }, h('label', {}, label), inp, hint ? h('small', {}, hint) : null);
 }
-function tcheck(key, label, hint) { return h('div', { class: 'check' }, h('div', { class: 'l' }, h('b', {}, label), h('small', {}, hint)), toggle(!!T.tp[key], v => { T.tp[key] = v; saveTP(); })); }
-function saveTP() { localStorage.setItem('ovid.tp', JSON.stringify(T.tp)); clearTimeout(T.previewTimer); T.previewTimer = setTimeout(paintPreview, 120); }
+function tcheck(key, label, hint) { return h('div', { class: 'check' }, h('div', { class: 'l' }, h('b', {}, label), h('small', {}, hint)), toggle(!!PS()[key], v => { PS()[key] = v; saveTP(); })); }
+function trainParams(extra) { return T.family === 'qwen' ? Object.assign({}, T.qp, { mode: 'qwen_train' }, extra) : Object.assign({}, T.tp, extra); }
+function saveTP() { localStorage.setItem('ovid.tp', JSON.stringify(T.tp)); localStorage.setItem('ovid.qp', JSON.stringify(T.qp)); localStorage.setItem('ovid.family', T.family); clearTimeout(T.previewTimer); T.previewTimer = setTimeout(paintPreview, 120); }
 async function paintPreview() {
-  const box = $('#cmd-preview'); if (!box) return; const r = await api('train_preview', T.tp);
+  const box = $('#cmd-preview'); if (!box) return; const r = await api('train_preview', trainParams({}));
   box.textContent = r.error ? '⚠ ' + r.error : r.commands.join('\n'); box.style.color = r.error ? 'var(--bad)' : '';
 }
 const fmtMin = m => m == null ? '–' : m < 1 ? '<1 min' : m < 90 ? Math.round(m) + ' min' : (m / 60).toFixed(1) + ' h';
@@ -467,7 +474,10 @@ async function renderTrain() {
   const stepCard = (ok, title, sub, btn) => h('div', { class: 'step' }, h('span', { class: 'dot' + (ok ? ' on' : '') }), h('div', { class: 'grow' }, h('div', { class: 's' }, title), h('small', {}, sub)), btn);
   const jobBtn = (m, label) => h('button', { class: 'btn', disabled: busy, onclick: () => startJob({ mode: m }) }, label);
 
-  const left = h('div', {},
+  const familyCard = h('div', { class: 'card' }, h('h3', {}, icon('cpu'), 'What do you want to train?'),
+    seg([['scratch', 'Ovid-GPT, from scratch'], ['qwen', 'Qwen, fine-tuned']], T.family, v => { T.family = v; saveTP(); renderTrain(); }),
+    h('p', { class: 'sub', style: 'margin-top:10px' }, T.family === 'qwen' ? 'Start from Qwen, a pretrained model that already writes fluently, and teach it to be Ovid with LoRA. Far better answers; the language skill is Qwen’s, the Ovid is yours.' : 'Your own GPT, every weight learned from your data. Small, quirky, fully yours.'));
+  const left = T.family === 'qwen' ? qwenLeft(o, busy, familyCard) : h('div', {}, familyCard,
     h('div', { class: 'card' }, h('h3', {}, icon('db'), 'Data'), h('p', { class: 'sub' }, 'Everything is built once from public-domain texts, then reused by every model.'),
       h('div', { class: 'status-row' },
         stepCard(d.downloaded, '1 · Download', d.downloaded ? 'Texts on disk' : 'Ovid, translations, dictionaries', jobBtn('download', d.downloaded ? 'Redo' : 'Download')),
@@ -522,7 +532,7 @@ async function renderTrain() {
 }
 
 async function startJob(extra) {
-  const p = Object.assign({}, T.tp, extra);
+  const p = trainParams(extra);
   const r = await api('train_start', p); if (r.error) return toast(r.error, 'bad');
   T.job = null; T.pts = []; T.evs = []; T.lines = 0; T.logbuf = []; T.viewRun = null; toast('Training started'); trainLoop(); await sleep(150); renderTrain();
 }
@@ -542,6 +552,53 @@ function trainLoop() {
       toast(s.status === 'done' ? 'Training finished 🎉' : s.status === 'stopped' ? 'Training stopped' : 'Training failed — see the log', s.status === 'failed' ? 'bad' : '');
     }
   }, 700);
+}
+
+function qwenLeft(o, busy, familyCard) {
+  const q = o.qwen, qp = T.qp; const base = q.bases.find(b => b.id === qp.base);
+  const dl = () => startJob({ mode: 'qwen_download', base: qp.base });
+  const cached = base ? base.cached : true;
+  const baseCards = q.bases.map(b => h('button', { class: 'preset' + (qp.base === b.id ? ' on' : ''), onclick: () => { qp.base = b.id; saveTP(); renderTrain(); } },
+    h('b', {}, b.label), h('div', { class: 'p' }, b.billions, h('small', {}, ' B')), h('small', {}, b.license), h('br'),
+    h('small', { style: b.cached ? 'color:var(--good)' : '' }, b.cached ? '✓ downloaded' : `${b.gb} GB to download`)));
+  const custom = h('input', { class: 'inp', style: 'width:100%', placeholder: 'or any Hugging Face model id / local folder', value: base ? '' : qp.base });
+  custom.addEventListener('change', () => { if (custom.value.trim()) { qp.base = custom.value.trim(); saveTP(); renderTrain(); } });
+  const adapters = [['', 'Start fresh from the base model'], ...q.adapters.filter(a => !a.endsWith('_prev')).map(a => [a, 'Keep training ' + a])];
+  return h('div', {}, familyCard,
+    !q.installed ? h('div', { class: 'card' }, h('div', { class: 'notice' }, h('b', {}, 'One install first. '), 'Run this in your terminal, then reopen this tab:', h('pre', { class: 'cmd' }, 'pip install transformers peft'))) : null,
+    h('div', { class: 'card' }, h('h3', {}, icon('cpu'), 'Base model'), h('p', { class: 'sub' }, 'Bigger answers better but needs more memory. 0.5B fits an 8 GB Mac, 1.5B is comfortable on 16 GB+, 3B wants 32 GB+. It is downloaded once from Hugging Face, then everything runs offline.'),
+      h('div', { class: 'presets', style: 'grid-template-columns:repeat(3,1fr)' }, baseCards), h('div', { style: 'margin-top:10px' }, custom),
+      !cached ? h('div', { class: 'runbar' }, h('button', { class: 'btn primary', disabled: busy || !q.installed, onclick: dl }, icon('download'), `Download ${base ? base.label : 'model'}${base ? ` (${base.gb} GB)` : ''}`)) : null),
+    h('div', { class: 'card' }, h('h3', {}, icon('bolt'), 'What it learns'), h('p', { class: 'sub' }, 'The same Ovid conversations, myths and Latin as the from-scratch model, in Qwen’s chat format.'),
+      tcheck('library', 'Answer from the library', 'Teaches it to use a retrieved poem, myth or your own note, and to ignore an irrelevant one.'),
+      tcheck('dialogue', 'Include short novel dialogue', 'Off is better: those lines are what made the small model answer in one sentence.'),
+      h('div', { class: 'fields', style: 'margin-top:8px' },
+        h('div', { class: 'field' }, h('label', {}, 'Start from'), selectEl(adapters, qp.from_adapter, v => { qp.from_adapter = v; saveTP(); })),
+        h('div', { class: 'field' }, h('label', {}, 'Save as'), (() => { const i = h('input', { class: 'inp', style: 'width:100%', placeholder: 'default: ' + (base ? base.id.split('/')[1].toLowerCase() : 'qwen') + '-ovid', value: qp.name }); i.addEventListener('change', () => { qp.name = i.value.trim(); saveTP(); }); return i; })(), h('small', {}, 'The previous version is kept as _prev.')))),
+    h('div', { class: 'card' }, h('h3', {}, icon('sliders'), 'Parameters'), h('p', { class: 'sub' }, 'LoRA trains small add-on matrices and leaves Qwen untouched, so it is fast and safe.'),
+      h('div', { class: 'fields' },
+        tnum('steps', 'Steps', 'Each step sees batch × accumulation examples. 300–600 is a good start.', { min: 1, step: 50 }),
+        tnum('lr', 'Learning rate', 'LoRA likes higher rates than full training.', { min: 0, step: 0.0001 }),
+        tnum('rank', 'LoRA rank', 'Capacity of the add-on. 8–32 typical.', { min: 1, step: 1 }),
+        tnum('alpha', 'LoRA alpha', 'Strength. Usually 2 × rank.', { min: 1 }),
+        tnum('dropout', 'LoRA dropout', 'Regularisation.', { min: 0, max: 0.5, step: 0.01 }),
+        h('div', { class: 'field' }, h('label', {}, 'Layers to adapt'), selectEl([['all', 'Everything (best)'], ['attention', 'Attention only (smaller)']], qp.targets, v => { qp.targets = v; saveTP(); }), h('small', {}, 'Attention-only is lighter on memory.')),
+        tnum('batch_size', 'Batch size', 'Lower it if memory runs out.', { min: 1, step: 1 }),
+        tnum('grad_accum', 'Gradient accumulation', 'Examples per step = batch × this.', { min: 1, step: 1 }),
+        tnum('max_len', 'Longest example (tokens)', 'Longer ones are skipped.', { min: 64, step: 64 }),
+        tnum('warmup', 'Warmup', 'Fraction of steps ramping up.', { min: 0, max: 0.5, step: 0.01 }),
+        tnum('eval_every', 'Check progress every', 'steps. The newest version is saved each time.', { min: 1 }),
+        tnum('val_frac', 'Validation split', 'Share of conversations held out.', { min: 0.01, max: 0.4, step: 0.01 }),
+        tnum('max_minutes', 'Time limit (minutes)', '0 = no limit.', { min: 0 }),
+        tnum('seed', 'Seed', '', { min: 0 }),
+        h('div', { class: 'field' }, h('label', {}, 'Device'), selectEl(o.devices.map(x => [x, x === 'auto' ? `Auto (${o.current_device})` : x]), qp.device, v => { qp.device = v; saveTP(); }), h('small', {}, 'mps is the Apple GPU.')),
+        h('div', { class: 'field' }, h('label', {}, 'Precision'), selectEl([['auto', 'Auto'], ['bf16', 'bf16 (small, fast)'], ['fp32', 'fp32 (exact, 2× memory)']], qp.precision, v => { qp.precision = v; saveTP(); }), h('small', {}, 'Auto: bf16 on a GPU, fp32 on CPU.'))),
+      tcheck('grad_checkpoint', 'Save memory (gradient checkpointing)', 'Slower by about a third, uses far less memory. Turn on if you run out.'),
+      tcheck('rebuild_data', 'Rebuild the training conversations', 'Normally cached. Turn on after editing your library notes.'),
+      h('button', { class: 'btn ghost', style: 'margin-top:10px', onclick: () => { T.qp = Object.assign({}, QP_DEFAULT, { base: qp.base }); saveTP(); renderTrain(); } }, 'Reset to defaults')),
+    h('div', { class: 'card' }, h('h3', {}, icon('play'), 'Ready'), h('p', { class: 'sub' }, 'This is exactly what will run:'), h('pre', { class: 'cmd', id: 'cmd-preview' }, '…'),
+      h('div', { class: 'runbar' }, busy ? h('button', { class: 'btn danger big', onclick: stopJob }, icon('stop'), 'Stop (saves progress)') : h('button', { class: 'btn primary big', disabled: !q.installed || (!cached && !o.demo), onclick: () => startJob({}) }, icon('play'), 'Start fine-tuning'),
+        h('span', { class: 'grow' }), o.demo ? h('span', { class: 'badge accent', style: 'align-self:center' }, 'demo mode') : null)));
 }
 
 function paintLive() {

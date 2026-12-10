@@ -124,6 +124,32 @@ The first local image downloads the model once. Pictures are saved in `data/app/
 (deleting the chat deletes them), and every prompt gets "ancient Roman fresco" style added unless you turn that off.
 API keys live only in `data/app/settings.json` on your computer.
 
+### Qwen: a second, much smarter Ovid (optional)
+
+The from-scratch model has only ever read a few MB of Ovid, so its answers stay short and shaky. **Qwen** is a
+pretrained open model that has read a large part of the internet, so it already writes fluent, on-topic English.
+We keep all of that and use **LoRA** to teach it to be Ovid: it freezes Qwen and trains small add-on matrices
+(about 1% of the weights) on the *same* Ovid conversations, myths, Latin and library examples the small model
+learns from, repackaged in Qwen's chat format. It also learns to answer from a library note, in its own words.
+
+```bash
+pip install transformers peft                                  # or: pip install -r requirements-qwen.txt
+python -m ovid qwen download --base Qwen/Qwen2.5-1.5B-Instruct   # once, about 3 GB, then fully offline
+python -m ovid qwen train    --base Qwen/Qwen2.5-1.5B-Instruct --steps 400
+python -m ovid qwen chat     --model qwen2.5-1.5b-instruct-ovid
+```
+
+Or do it all in the app: **Train tab, then "Qwen, fine-tuned"**. It shows the base models (0.5B fits an 8 GB Mac,
+1.5B is comfortable on 16 GB+, 3B wants 32 GB+), downloads one, exposes every LoRA parameter (rank, alpha, dropout,
+which layers, learning rate, steps, batch, accumulation, precision, device, memory-saving mode, time limit), and
+draws the same live loss chart. Press Stop and it saves your progress. Finished fine-tunes appear in the model
+picker next to your from-scratch models, so you can compare them on the same question. A fine-tune is a small
+folder in `checkpoints/` (the adapter, tens of MB); the previous version is kept as `_prev`.
+`python -m ovid qwen fuse --model NAME` merges it into a standalone model folder.
+
+Notes: the 0.5B and 1.5B models are Apache-2.0; the 3B uses Qwen's research license. Pretrained Qwen
+brings its own knowledge, so it is *not* "from scratch": the voice and the library are yours, the fluency is Qwen's.
+
 Flags: `--browser` (open in your web browser instead of a window), `--demo` (fake fast training, to try
 the UI), `--port N`, `--debug`. Everything is stored in `data/app/` and nothing leaves your computer.
 

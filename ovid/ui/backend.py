@@ -5,6 +5,7 @@ and are never exposed.  The page learns about progress by polling `poll()` (gene
 """
 from __future__ import annotations
 
+import gc
 import json
 import os
 import re
@@ -18,6 +19,7 @@ from pathlib import Path
 import torch
 
 from .. import ask
+from .. import qwen as Q
 from .. import tokenizer as T
 from ..model import GPT, GPTConfig, PRESETS
 from ..paths import CKPT, PROCESSED, RAW, ROOT
@@ -32,6 +34,10 @@ _NAME = re.compile(r"^(?P<preset>[a-z0-9]+)_(?P<stage>sft|pretrain)(?P<prev>_pre
 
 
 class _Cancel(Exception):
+    pass
+
+
+class _Done(Exception):                      # leave the generation block early, nothing went wrong
     pass
 
 
@@ -91,10 +97,52 @@ class Engine:
                         "params_m": round(_params_m(cfg), 1) if cfg else 0, "context": cfg.get("block_size"),
                         "step": info.get("step"), "val": info.get("val"), "error": info.get("error"),
                         "size_mb": round(f.stat().st_size / 1e6, 1), "modified": mt, "loaded": f.name == self.name})
-        order = {"sft": 0, "pretrain": 1}
-        return sorted(out, key=lambda m: (order.get(m["stage"], 2), m["file"]))
+        for d in Q.adapters():
+            if d.name.endswith(".training"):                      # still being written by a running job
+                continue
+            meta = Q.read_meta(d)
+            size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file()) / 1e6
+            out.append({"file": d.name, "label": d.name, "preset": Q.slug(meta.get("base", d.name)), "stage": "qwen",
+                        "kind": "Previous Qwen fine-tune" if d.name.endswith("_prev") else "Qwen fine-tune",
+                        "params_m": meta.get("params_total_m", 0), "context": None, "step": meta.get("steps"),
+                        "val": meta.get("val"), "error": None, "size_mb": round(size, 1), "modified": d.stat().st_mtime,
+                        "loaded": d.name == self.name, "base": meta.get("base"), "base_ready": Q.is_cached(meta.get("base", ""))})
+        for bid, label, billions, _, _ in Q.BASES:
+            if Q.is_cached(bid):
+                out.append({"file": "base:" + bid, "label": label + " (prompted, not fine-tuned)", "preset": Q.slug(bid),
+                            "stage": "qwen", "kind": "Qwen, prompted only", "params_m": billions * 1000, "context": None,
+                            "step": None, "val": None, "error": None, "size_mb": 0, "modified": 0,
+                            "loaded": "base:" + bid == self.name, "base": bid, "base_ready": True})
+        order = {"sft": 0, "qwen": 1, "pretrain": 2}
+        return sorted(out, key=lambda m: (order.get(m["stage"], 3), m["file"]))
+
+    def _load_qwen(self, name: str, device: str) -> dict:
+        ok, why = Q.available()
+        if not ok:
+            return {"error": why}
+        spec = name[5:] if name.startswith("base:") else Path(name).name
+        base = spec if name.startswith("base:") else Q.read_meta(CKPT / spec).get("base", "")
+        if not Q.is_cached(base):
+            return {"error": f"The base model {base or '?'} is not downloaded. Train tab, Qwen, Download."}
+        if not self._busy.acquire(blocking=False):
+            return {"error": "Ovid is still answering; stop him first."}
+        try:
+            self.model = self.tok = None                              # free the old model before loading a big one
+            gc.collect()
+            if torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+            dev = pick_device(device)
+            self.model = Q.QwenChat(spec, dev)
+            self.name, self.stage, self.device = name if name.startswith("base:") else spec, "qwen", dev
+            return {"ok": True, "name": self.name, "stage": "qwen", "device": str(dev), "params_m": round(self.model.num_params_m(), 1)}
+        except Exception as e:
+            return {"error": f"could not load {name}: {e}"}
+        finally:
+            self._busy.release()
 
     def load(self, name: str, device: str = "auto") -> dict:
+        if name.startswith("base:") or (CKPT / Path(name).name).is_dir():
+            return self._load_qwen(name, device)
         path = CKPT / Path(name).name
         if not path.exists():
             return {"error": f"{name} does not exist"}
@@ -158,10 +206,13 @@ class Engine:
         try:
             with self._busy:
                 model, tok = self.model, self.tok
-                raw = self.stage != "sft"
+                raw = self.stage not in ("sft", "qwen")
                 hit = None
                 lib = self.library() if (s["library"] and not raw) else None
-                if raw:
+                if self.stage == "qwen":
+                    prompt = ""
+                    hit = lib.retrieve(line) if lib is not None else None
+                elif raw:
                     prompt = line.replace("\\n", "\n")
                 else:
                     prompt, hit = ask.make_prompt(history, line, lib, tok, model.cfg.block_size, s["max_len"],
@@ -171,6 +222,14 @@ class Engine:
                                    "score": round(hit.score, 1), "coverage": round(hit.coverage, 2),
                                    "matched": hit.matched, "body": hit.entry.note(), "text": hit.entry.note()}
                 grounded = bool(hit)
+                if self.stage == "qwen":
+                    def on_text(t: str) -> None:
+                        gen["text"] = t
+                    text = model.generate(history, line, hit.entry.note() if hit else None, s, on_text, lambda: self._cancel)
+                    gen["stopped"] = self._cancel
+                    gen["text"] = text
+                    ids.extend(model.tok(text, add_special_tokens=False)["input_ids"])
+                    raise _Done()
 
                 def on_token(i: int) -> None:
                     if self._cancel:
@@ -190,6 +249,8 @@ class Engine:
                 except _Cancel:
                     gen["stopped"] = True
                 gen["text"] = tok.decode(ids).strip()
+        except _Done:
+            pass
         except Exception as e:
             gen["error"] = f"{type(e).__name__}: {e}"
         dt = max(time.time() - t0, 1e-6)
@@ -538,7 +599,13 @@ class Api:
             devs.insert(1, "mps")
         if torch.cuda.is_available():
             devs.insert(1, "cuda")
-        return {"presets": presets, "devices": devs, "data": self._data_status(), "demo": DEMO,
+        ok, why = Q.available()
+        qwen = {"installed": ok, "why": why,
+                "bases": [{"id": i, "label": l, "billions": b, "license": lic, "gb": gb, "cached": Q.is_cached(i)}
+                          for i, l, b, lic, gb in Q.BASES],
+                "adapters": [d.name for d in Q.adapters() if not d.name.endswith(".training")],
+                "data_ready": (RAW / "ovid").exists() and any((RAW / "ovid").glob("*.xml"))}
+        return {"presets": presets, "devices": devs, "data": self._data_status(), "demo": DEMO, "qwen": qwen,
                 "current_device": str(pick_device("auto"))}
 
     @staticmethod
@@ -563,6 +630,8 @@ class Api:
             return [jobs.python_cmd("prepare")], "Prepare data", ""
         if mode == "library":
             return [jobs.python_cmd("library", "build")], "Build library", ""
+        if mode in ("qwen_download", "qwen_train"):
+            return self._build_qwen(p, mode)
         preset = p.get("preset", "small")
         if preset not in PRESETS:
             return [], "", f"unknown preset {preset}"
@@ -618,6 +687,56 @@ class Api:
                      "pretrain" if "--stage" in c else "sft"] for c in cmds]
         return cmds, title, ""
 
+    def _build_qwen(self, p: dict, mode: str) -> tuple[list[list[str]], str, str]:
+        n = self._num
+        base = str(p.get("base") or Q.BASES[1][0]).strip()
+        if not base or base.startswith("-") or len(base) > 200:
+            return [], "", "choose a base model"
+        label = next((l for i, l, *_ in Q.BASES if i == base), Path(base).name)
+        ok, why = Q.available()
+        if not ok and not DEMO:
+            return [], "", why
+        if mode == "qwen_download":
+            if DEMO:
+                return [[sys.executable, "-c", "print('demo: pretending to download a model')"]], f"Download {label}", ""
+            return [jobs.python_cmd("qwen", "download", "--base", base)], f"Download {label}", ""
+        if not Q.is_cached(base) and not DEMO:
+            return [], "", f"{label} is not downloaded yet. Press Download first."
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(p.get("name") or "")).strip("-.")[:60]
+        c = jobs.python_cmd("qwen", "train", "--base", base, "--steps", str(n(p, "steps", 400, int, 1, 10**6)),
+                            "--lr", str(n(p, "lr", 2e-4, float, 1e-7, 1)), "--warmup", str(n(p, "warmup", 0.05, float, 0, 0.5)),
+                            "--batch-size", str(n(p, "batch_size", 2, int, 1, 64)), "--grad-accum", str(n(p, "grad_accum", 8, int, 1, 256)),
+                            "--max-len", str(n(p, "max_len", 640, int, 64, 8192)), "--rank", str(n(p, "rank", 16, int, 1, 512)),
+                            "--alpha", str(n(p, "alpha", 32, float, 0.1, 2048)), "--dropout", str(n(p, "dropout", 0.05, float, 0, 0.5)),
+                            "--eval-every", str(n(p, "eval_every", 100, int, 1, 10**6)), "--log-every", str(n(p, "log_every", 10, int, 1, 10**4)),
+                            "--val-frac", str(n(p, "val_frac", 0.05, float, 0.01, 0.4)), "--seed", str(n(p, "seed", 1337, int, 0, 10**9)))
+        dev, prec = p.get("device", "auto"), p.get("precision", "auto")
+        if dev not in ("auto", "cpu", "mps", "cuda") or prec not in ("auto", "bf16", "fp32"):
+            return [], "", "bad device or precision"
+        c += ["--device", dev, "--precision", prec, "--targets", "attention" if p.get("targets") == "attention" else "all"]
+        if name:
+            c += ["--name", name]
+        if n(p, "max_minutes", 0, float, 0, 10**5):
+            c += ["--max-minutes", str(n(p, "max_minutes", 0, float, 0, 10**5))]
+        if p.get("grad_checkpoint"):
+            c.append("--grad-checkpoint")
+        if not p.get("library", True):
+            c.append("--no-library")
+        else:
+            c += ["--library-holdout", str(n(p, "library_holdout", 0.1, float, 0, 0.5))]
+        if p.get("dialogue"):
+            c.append("--dialogue")
+        if p.get("rebuild_data"):
+            c.append("--rebuild-data")
+        if p.get("from_adapter"):
+            src = Path(str(p["from_adapter"])).name
+            if not (CKPT / src).is_dir():
+                return [], "", f"no fine-tune called {src} to continue from"
+            c += ["--from-adapter", src]
+        if DEMO:
+            c = [sys.executable, "-u", str(Path(__file__).with_name("fake_train.py")), "300", "sft"]
+        return [c], f"Fine-tune {label}", ""
+
     def train_preview(self, p: dict) -> dict:
         cmds, title, err = self._build(p)
         if err:
@@ -633,7 +752,7 @@ class Api:
             if err:
                 return {"error": err}
             job = jobs.Job(p.get("mode", "chat"), title, cmds)
-            job.preset = p.get("preset", "")
+            job.preset = "qwen" if str(p.get("mode", "")).startswith("qwen") else p.get("preset", "")
             self._job = job.start()
             threading.Thread(target=self._watch, args=(job,), daemon=True).start()
             return {"id": job.id}

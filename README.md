@@ -147,6 +147,14 @@ picker next to your from-scratch models, so you can compare them on the same que
 folder in `checkpoints/` (the adapter, tens of MB); the previous version is kept as `_prev`.
 `python -m ovid qwen fuse --model NAME` merges it into a standalone model folder.
 
+**Honesty tools.** Language models invent confident Latin. So every chat answer's Latin is checked against the real
+poems in the library: a green badge says where the line really is ("Verified: Amores 1.ep, lines 1-4"), a red one
+says "not found in Ovid's Latin: may be invented". The checker never edits the answer. "Cite a source for that"
+looks up what Ovid *just said* (not the three words of your follow-up), so the note it answers from is the real
+passage. Qwen training also teaches it to decline to quote when it has no note, shows each distinct answer a
+limited number of times so canned lines are not memorised (`--max-repeats`), and keeps the best-validation
+version instead of the last.
+
 Notes: the 0.5B and 1.5B models are Apache-2.0; the 3B uses Qwen's research license. Pretrained Qwen
 brings its own knowledge, so it is *not* "from scratch": the voice and the library are yours, the fluency is Qwen's.
 

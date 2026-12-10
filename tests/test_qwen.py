@@ -59,7 +59,7 @@ def test_lora_training_saves_and_chat_loads(tiny, tmp_path, monkeypatch, capsys)
     assert re.search(r">> val mix [\d.]+", out) and re.search(r"final val mix [\d.]+", out)
     d = tmp_path / "t-ovid"
     assert (d / "adapter_config.json").exists() and (d / Q.META).exists() and not (tmp_path / "t-ovid.training").exists()
-    meta = Q.read_meta(d); assert meta["steps"] == 6 and meta["base"] == str(tiny)
+    meta = Q.read_meta(d); assert meta["steps"] in (3, 6) and meta["base"] == str(tiny)       # the best version is kept, not the last
     # chat with it
     m = Q.QwenChat("t-ovid", __import__("torch").device("cpu"))
     got = []
@@ -115,3 +115,31 @@ def test_qwen_build_commands(tmp_path, tiny):
     assert "qwen download" in api.train_preview({"mode": "qwen_download", "base": "Qwen/Qwen2.5-0.5B-Instruct"})["commands"][0]
     opts = api.train_options()["qwen"]
     assert opts["installed"] and [b["id"] for b in opts["bases"]][1] == "Qwen/Qwen2.5-1.5B-Instruct"
+
+
+def test_sampler_is_by_answer_and_capped():
+    import random
+    from ovid import qwen_data as D
+    many = [{"turns": [[f"phrasing {i}", "ONE CANNED ANSWER"]], "group": f"g{i}"} for i in range(12)]       # 12 paraphrases, 1 answer
+    rare = [{"turns": [["q", f"answer {i}"]], "group": f"r{i}"} for i in range(12)]
+    tiny_cat = [{"turns": [["q", "only"]], "group": f"t{i}"} for i in range(3)]                                                 # a 1-answer category
+    data = {"persona": many + rare, "threads": rare, "translate": tiny_cat}
+    train, val, w = D.make_sampler(data, False, 0.0001, random.Random(0), total_draws=1000, max_repeats=4)
+    assert len(train["persona"]) in (12, 13)                # 12 distinct + the single canned one (a group goes to validation), not 24 rows
+    assert w["translate"] <= 1 * 4 / 1000 + 1e-9            # a one-answer category can never take a big share
+    rng, n = random.Random(1), 0
+    for _ in range(1000):
+        cat = rng.choices(list(w), weights=list(w.values()))[0]
+        if cat == "persona" and D.draw(train, {cat: 1}, rng)[0][1] == "ONE CANNED ANSWER": n += 1
+    assert n < 140                                          # ~1/13 of persona draws, not 1/2
+
+
+def test_grounding_examples_follow_the_library():
+    import random
+    from ovid import qwen_data as D
+    base = {"rag_poem": [type("E", (), {"turns": [("Do you have lines about a storm?", "Here is a passage.", "Metamorphoses 11, lines 1-4 (English translation)\nbody")]})()],
+            "persona": [type("E", (), {"turns": [("Where were you born?", "At Sulmo.")]})()]}
+    g = D.grounding_examples(base, random.Random(0), n_defer=20, n_cite=5, n_none=5)
+    assert all(len(e.turns[0]) == 2 for e in g["defer"])                    # no note given: it must decline, not quote
+    c = g["cite"][0].turns[1]; assert c[1] == "That is Metamorphoses 11, lines 1-4, in the English translation." and c[2]
+    assert g["cite_none"][0].turns[1][1] in D._NONE_A and len(g["cite_none"][0].turns[1]) == 2

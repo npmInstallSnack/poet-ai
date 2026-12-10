@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import torch
 
 from . import tokenizer as T
@@ -15,9 +17,21 @@ def turn_text(q: str, a: str | None, note: str | None) -> str:
     return s if a is None else s + f"{a}<|end|>"
 
 
+_FOLLOW = re.compile(r"\b(cite|citation|sources?|references?|where (?:is|was|does|did|do) (?:that|this|it)|"
+                     r"(?:which|what) (?:poem|book|work|line)|exact (?:latin|words|line)|quote (?:that|it)|"
+                     r"translate (?:that|it|this)|what (?:does|did) (?:that|it|this) mean|say (?:that|it) in latin)\b", re.I)
+
+
+def retrieval_query(history, line: str) -> str:
+    """"Cite a source for that" means nothing on its own: look up what Ovid just said, not the follow-up words."""
+    if history and len(line.split()) <= 12 and _FOLLOW.search(line):
+        return f"{history[-1][1]} {line}"
+    return line
+
+
 def make_prompt(history, line: str, lib, tok, block: int, max_new: int, memory: int = 6, exclude=None):
     """-> (prompt, hit).  Drops the oldest exchanges until prompt + answer fit the model's window."""
-    hit = lib.retrieve(line, exclude=exclude) if lib is not None else None
+    hit = lib.retrieve(retrieval_query(history, line), exclude=exclude) if lib is not None else None
     note = hit.entry.note() if hit else None
     recent = list(history[-memory:]) if memory else []
     while True:

@@ -66,6 +66,8 @@ class Engine:
         self._cancel = False
         self._busy = threading.Lock()
         self._lib_lock = threading.Lock()
+        self._checker = None
+        self._checker_for = None
 
     # models ----------------------------------------------------------------------------
     def models(self) -> list[dict]:
@@ -176,6 +178,23 @@ class Engine:
                     self.lib = None
             return self.lib
 
+    def checker(self):
+        """Looks up the Latin an answer quotes in the real poems (None when there is no library yet)."""
+        lib = self.library()
+        if lib is None:
+            return None
+        if self._checker is None or self._checker_for is not lib:
+            from ..verify import QuoteChecker
+            self._checker, self._checker_for = QuoteChecker(lib), lib
+        return self._checker
+
+    def _check(self, gen: dict) -> None:
+        try:
+            ck = self.checker()
+            gen["checks"] = ck.check(gen["text"]) if ck and not gen["error"] else []
+        except Exception:                                      # never let the safety net break a chat
+            gen["checks"] = []
+
     def reset_library(self) -> None:
         with self._lib_lock:
             self.lib = None
@@ -196,7 +215,7 @@ class Engine:
         self._gid += 1
         self._cancel = False
         self.gen = {"gid": self._gid, "chat": chat_id, "i": index, "text": "", "done": False, "error": None,
-                    "note": None, "stats": None, "stopped": False}
+                    "note": None, "stats": None, "stopped": False, "checks": []}
         threading.Thread(target=self._work, args=(self.gen, history, line, s), daemon=True).start()
         return {"ok": True, "gid": self._gid}
 
@@ -211,7 +230,7 @@ class Engine:
                 lib = self.library() if (s["library"] and not raw) else None
                 if self.stage == "qwen":
                     prompt = ""
-                    hit = lib.retrieve(line) if lib is not None else None
+                    hit = lib.retrieve(ask.retrieval_query(history, line)) if lib is not None else None
                 elif raw:
                     prompt = line.replace("\\n", "\n")
                 else:
@@ -229,6 +248,7 @@ class Engine:
                     gen["stopped"] = self._cancel
                     gen["text"] = text
                     ids.extend(model.tok(text, add_special_tokens=False)["input_ids"])
+                    self._check(gen)
                     raise _Done()
 
                 def on_token(i: int) -> None:
@@ -249,6 +269,8 @@ class Engine:
                 except _Cancel:
                     gen["stopped"] = True
                 gen["text"] = tok.decode(ids).strip()
+                if not raw:
+                    self._check(gen)
         except _Done:
             pass
         except Exception as e:
@@ -432,6 +454,7 @@ class Api:
         m["note"] = g["note"]
         m["note_text"] = g["note"]["text"] if g["note"] else None
         m["stats"] = g["stats"]
+        m["checks"] = g.get("checks") or []
         if g.get("kind") == "image":
             m["images"], m["prompt"] = g["images"], g["prompt"]
             if g["error"] or g["stopped"] or not g["images"]:
@@ -726,6 +749,8 @@ class Api:
             c += ["--library-holdout", str(n(p, "library_holdout", 0.1, float, 0, 0.5))]
         if p.get("dialogue"):
             c.append("--dialogue")
+        if n(p, "max_repeats", 4.0, float, 0, 1000) != 4.0:
+            c += ["--max-repeats", str(n(p, "max_repeats", 4.0, float, 0, 1000))]
         if p.get("rebuild_data"):
             c.append("--rebuild-data")
         if p.get("from_adapter"):

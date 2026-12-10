@@ -167,6 +167,7 @@ function renderMessage(m, i, last) {
   const col = h('div', { class: 'bubble-col' }, h('div', { class: 'who' }, 'Ovid'), bubble);
   if (m.note) col.append(citeCard(m.note));
   if (m.images && m.images.length) col.append(imageGrid(m));
+  if (m.checks && m.checks.length) col.append(checkChips(m.checks));
   if (!pending) {
     const sp = actionBtn('speaker', 'Read aloud', () => toggleSpeak(i, m.text), 'speak'); sp.dataset.i = i;
     const acts = h('div', { class: 'actions' }, actionBtn('copy', 'Copy', () => copyText(m.text)), sp);
@@ -198,6 +199,14 @@ function paintImgProgress(g) {
   const col = $(`.msg[data-i="${g.i}"] .bubble-col`); if (!col) return; let ph = $('.imgph', col);
   if (!ph) { ph = h('div', { class: 'imgph' }, h('div', { class: 'shimmer' }), h('small', {}), h('div', { class: 'progress run' }, h('i'))); col.querySelector('.bubble').after(ph); }
   $('small', ph).textContent = g.status || 'Painting…'; const bar = $('.progress i', ph); bar.style.width = g.progress != null ? Math.round(g.progress * 100) + '%' : '35%';
+}
+function checkChips(checks) {
+  const box = h('div', { class: 'qchips' });
+  for (const c of checks) {
+    const label = c.status === 'verified' ? `Verified in the poems: ${c.source}` : c.status === 'partial' ? `Partly matches ${c.source}: check it` : 'Not found in Ovid’s Latin: may be invented';
+    box.append(h('div', { class: 'qchip ' + c.status, title: `${Math.round(c.coverage * 100)}% of this line's word groups appear in the poems I searched` }, icon(c.status === 'verified' ? 'check' : 'info'), h('b', {}, label), h('span', { class: 'q' }, '“' + c.text + '”')));
+  }
+  return box;
 }
 function citeCard(n) {
   const card = h('div', { class: 'cite' });
@@ -445,7 +454,7 @@ const TP_DEFAULT = { mode: 'chat', preset: 'medium', pretrain_steps: 6000, sft_s
   avg_params_only: false, resume: false, from_sft: false, skip_prepare: false, library: true, library_holdout: 0.1, sft_holdout: 0 };
 const QP_DEFAULT = { base: 'Qwen/Qwen2.5-1.5B-Instruct', name: '', steps: 400, lr: 0.0002, warmup: 0.05, batch_size: 2, grad_accum: 8, max_len: 640, rank: 16, alpha: 32, dropout: 0.05,
   targets: 'all', eval_every: 100, log_every: 10, val_frac: 0.05, seed: 1337, max_minutes: 0, device: 'auto', precision: 'auto', grad_checkpoint: false, library: true,
-  library_holdout: 0.1, dialogue: false, rebuild_data: false, from_adapter: '' };
+  library_holdout: 0.1, dialogue: false, rebuild_data: false, from_adapter: '', max_repeats: 4 };
 const T = { opts: null, family: localStorage.getItem('ovid.family') || 'scratch', qp: Object.assign({}, QP_DEFAULT, JSON.parse(localStorage.getItem('ovid.qp') || '{}')), tp: Object.assign({}, TP_DEFAULT, JSON.parse(localStorage.getItem('ovid.tp') || '{}')), job: null, pts: [], evs: [], lines: 0, runs: [], viewRun: null, timer: null, previewTimer: null };
 
 const PS = () => (T.family === 'qwen' ? T.qp : T.tp), PD = () => (T.family === 'qwen' ? QP_DEFAULT : TP_DEFAULT);
@@ -591,6 +600,7 @@ function qwenLeft(o, busy, familyCard) {
         tnum('val_frac', 'Validation split', 'Share of conversations held out.', { min: 0.01, max: 0.4, step: 0.01 }),
         tnum('max_minutes', 'Time limit (minutes)', '0 = no limit.', { min: 0 }),
         tnum('seed', 'Seed', '', { min: 0 }),
+        tnum('max_repeats', 'Max repeats per answer', 'Shows no answer more than this many times on average, so canned lines are not memorised. 0 = off.', { min: 0, step: 1 }),
         h('div', { class: 'field' }, h('label', {}, 'Device'), selectEl(o.devices.map(x => [x, x === 'auto' ? `Auto (${o.current_device})` : x]), qp.device, v => { qp.device = v; saveTP(); }), h('small', {}, 'mps is the Apple GPU.')),
         h('div', { class: 'field' }, h('label', {}, 'Precision'), selectEl([['auto', 'Auto'], ['bf16', 'bf16 (small, fast)'], ['fp32', 'fp32 (exact, 2× memory)']], qp.precision, v => { qp.precision = v; saveTP(); }), h('small', {}, 'Auto: bf16 on a GPU, fp32 on CPU.'))),
       tcheck('grad_checkpoint', 'Save memory (gradient checkpointing)', 'Slower by about a third, uses far less memory. Turn on if you run out.'),

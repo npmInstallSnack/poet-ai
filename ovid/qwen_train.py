@@ -48,6 +48,8 @@ def get_args(argv):
     ap.add_argument("--library-holdout", type=float, default=0.1)
     ap.add_argument("--dialogue", action="store_true", help="also use the short novel-dialogue lines (not recommended)")
     ap.add_argument("--rebuild-data", action="store_true")
+    ap.add_argument("--max-repeats", type=float, default=4.0,
+                    help="show no distinct answer more than this many times on average (0 = off); stops canned lines being memorised")
     ap.add_argument("--from-adapter", default="", help="continue training an existing fine-tune (folder name)")
     return ap.parse_args(argv)
 
@@ -74,7 +76,7 @@ def main(argv: list[str] | None = None) -> None:
 
     # ---- data
     data = D.build_examples(a.seed, library=not a.no_library, library_holdout=a.library_holdout, rebuild=a.rebuild_data)
-    train, val_turns, weights = D.make_sampler(data, a.dialogue, a.val_frac, rng)
+    train, val_turns, weights = D.make_sampler(data, a.dialogue, a.val_frac, rng, a.steps * a.batch_size * a.grad_accum, a.max_repeats)
     tok = AutoTokenizer.from_pretrained(a.base)
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
@@ -199,14 +201,17 @@ def main(argv: list[str] | None = None) -> None:
         if step % a.eval_every == 0 or step == steps or stop["now"]:
             v = evaluate()
             print(f"  >> val mix {v:.3f}", flush=True)
-            if v < best:
-                best = v
-            save(tmp_dir, step, v)                              # always keep the newest; a Stop keeps your progress
+            if v < best:                                        # keep the BEST version, not the last: later steps may
+                best = v                                        # start to memorise the training answers
+                save(tmp_dir, step, v)
+                print(f"     (best so far, saved at step {step})", flush=True)
 
     final = evaluate()
-    best = min(best, final)
-    print(f"  final val mix {final:.3f}  (best {best:.3f})", flush=True)
-    save(tmp_dir, step, final)
+    print(f"  final val mix {final:.3f}  (best {min(best, final):.3f})", flush=True)
+    if final < best or not tmp_dir.exists():
+        best = final
+        save(tmp_dir, step, final)
+    print(f"keeping the best version (val {best:.3f})", flush=True)
     if final_dir.exists():                                      # keep the previous fine-tune next to the new one
         prev = CKPT / (name + "_prev")
         if prev.exists():

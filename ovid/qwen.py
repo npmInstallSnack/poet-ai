@@ -129,7 +129,9 @@ class QwenChat:
         ids = self.prompt_ids(history, line, note, int(s["max_len"]), int(s["memory"])).to(self.device)
         n_prompt = ids.shape[1]
         grounded = bool(note)
-        temp = min(float(s["temperature"]), 0.35) if grounded else float(s["temperature"])
+        # A fluent pretrained model needs gentler sampling than the small one: a repetition penalty pushes it off the
+        # right word (Latin and names suffer most) and a high temperature invents.  So cap both.
+        temp = min(float(s["temperature"]), 0.35 if grounded else 0.6)
         out_ids: list[int] = []
         tok = self.tok
 
@@ -155,7 +157,7 @@ class QwenChat:
 
         kw = dict(max_new_tokens=int(s["max_len"]), eos_token_id=self.stop, pad_token_id=self.stop[0],
                   streamer=Stream(), stopping_criteria=StoppingCriteriaList([Cancel()]),
-                  repetition_penalty=1.0 if grounded else float(s["repetition"]))
+                  repetition_penalty=1.0 if grounded else min(float(s["repetition"]), 1.05))
         if temp > 0.02:
             kw.update(do_sample=True, temperature=temp, top_k=int(s["top_k"]), top_p=float(s["top_p"]))
         else:

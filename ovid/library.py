@@ -221,6 +221,21 @@ class Library:
         w = set(re.findall(r"[a-z']+", query.lower()))
         return bool(w) and any(len(w & p) / len(w | p) >= 0.8 for p in self._persona)
 
+    def retrieve_many(self, query: str, k: int = 3, exclude: set[str] | None = None, veto: bool = True, ratio: float = 0.45) -> list[Hit]:
+        """Up to k entries worth showing the model: the best one (same rules as `retrieve`), then any runners-up that also
+        pass `ok()` and score at least `ratio` of the best.  The model is trained on exactly this mix, so a weaker second
+        note next to the right one is normal and it learns to pick the one that answers."""
+        top = self.retrieve(query, exclude=exclude, veto=veto)
+        if top is None:
+            return []
+        out = [top]
+        for h in self.search(query, k=max(k * 3, 6), exclude=exclude):
+            if len(out) >= k:
+                break
+            if h.entry.id != top.entry.id and h.ok() and h.score >= ratio * top.score and not (veto and h.entry.kind in ("stat", "myth") and self.persona_like(query)):
+                out.append(h)
+        return out
+
     def retrieve(self, query: str, exclude: set[str] | None = None, veto: bool = True) -> Hit | None:
         """The best hit, only if it is good enough to be worth showing to the model.  Hits from poems, myths and stats
         are vetoed when the question is one the persona already answers well; your own notes are never vetoed."""
@@ -231,6 +246,15 @@ class Library:
                 and self.persona_like(query):
             return None
         return hits[0]
+
+
+NOTE_SEP = "\n\n---\n\n"
+
+
+def join_notes(hits) -> str | None:
+    """The text that goes in front of the question: one note, or several separated by a rule (see qwen_data.user_content)."""
+    notes = [h.entry.note() if hasattr(h, "entry") else str(h) for h in hits]
+    return NOTE_SEP.join(notes) if notes else None
 
 
 # ------------------------------------------------------------------------------------------

@@ -115,6 +115,53 @@ def plan(text: str, st: dict) -> dict:
         elif (n := _name(_clean(raw))):
             add("user_name", n, f"Salve, {n}! I'll call you {n} from now on.")
 
+    # ---------------------------------------------------------------- memory notes about the user
+    mems = st.get("_memories") or []
+    first_person = r"\b(?:i|i'm|im|i am|i've|ive|i'll|my|me|mine|we|our|i'd)\b"
+    clean = _clean(raw)
+    answer = None
+    mr = re.match(r"^(?:and )?(?:please )?(?:remember|memori[sz]e|keep in mind|don'?t forget|do not forget|make a (?:mental )?note|note(?: down)?|write (?:it |this |that )?down|jot (?:it |this |that )?down|bear in mind)\b\s*(?:that|this|:|-|,)?\s*(.+)$", clean, re.I | re.S)
+    if mr and "user_name" not in seen and not _has(q, r"\b(?:exchanges?|messages?|turns?|conversation|earlier|longer|shorter|how (?:much|many|long)|memory (?:slider|setting)|answers?)\b") and not clean.endswith("?"):
+        fact = re.sub(r"\s+", " ", mr.group(1)).strip().strip(" .!").strip("\"“”")
+        if len(fact) >= 3 and (re.search(first_person, fact, re.I) or re.match(r"(?:that|this)\b", mr.group(0), re.I) or len(fact.split()) >= 3):
+            add("remember", fact[:220], "Got it, I'll remember that.")
+    fr = re.match(r"^(?:and )?(?:please )?(?:forget|delete|remove|erase|wipe|clear|drop)\b\s*(?:the |that |this |my |your )?(?:memory )?(?:note |notes )?(?:that |about |saying |of )?(.*)$", clean, re.I | re.S)
+    if fr and not info and "user_name" not in seen and not _has(q, r"\b(?:chat|chats|conversation|image|images|picture|file|library|model|checkpoint|history|screen|title|titles)\b") and (_has(q, r"\b(?:memory|memories|notes?|remember(?:ed)?|know about me|you know)\b") or re.search(first_person, fr.group(1) or "", re.I) or _has(q, r"^forget\b")):
+        what = re.sub(r"\s+", " ", fr.group(1) or "").strip(" .!?")
+        everything = _has(q, r"\b(?:everything|all (?:of )?(?:it|that|your|the)|all notes|all memory|all memories|your memory|my memory|memory notes|what you know)\b") or what.lower() in ("", "all", "everything")
+        if everything:
+            if mems:
+                add("forget", "all", f"Done, I forgot all {len(mems)} note{'s' if len(mems) != 1 else ''}.")
+            else:
+                answer = "I don't have any memory notes about you yet, so there's nothing to forget."
+        else:
+            ws = [w for w in re.findall(r"[a-z0-9']{3,}", what.lower()) if w not in ("that", "about", "the", "and", "for", "you", "know", "memory", "note", "notes", "i'm", "i've")]
+            hit = [m for m in mems if ws and sum(w in m["text"].lower() for w in ws) >= max(1, (len(ws) + 1) // 2)]
+            if hit:
+                add("forget", ws[0] if len(hit) == 1 and len(ws) == 1 else " ".join(ws), f"Forgotten: {hit[0]['text'][:60]}.")
+            else:
+                answer = "I couldn't find a memory note like that. Open Settings, Personalize, Memory notes to see them all."
+    if (_has(q, r"\b(?:what|which|anything)\b.*\b(?:remember|know|saved|noted|memori[sz]ed|have)\b.*\b(?:about me|of me|on me)\b|\b(?:show|list|read|see|tell)\b.*\b(?:memory notes?|memories|what you know about me|what you remember)\b|\bwhat(?:'s| is) in (?:your )?memory\b|\bwhat do you (?:know|remember) about me\b")
+            and not seen):
+        answer = ("Here is what I have noted about you:\n" + "\n".join(f"- {m['text']}" for m in mems[:12]) + "\nYou can edit them in Settings, Personalize, Memory notes. [settings:personal]") if mems else \
+                 "I haven't saved anything about you yet. Tell me to \"remember that ...\" and I will."
+
+    # ---------------------------------------------------------------- the library
+    if not seen and not info or (not seen and _has(q, r"\b(?:open|show|take|go|browse)\b")):
+        if _has(q, r"\b(?:add|write|create|make|start|new)\b.*\b(?:library )?note\b|\bnew (?:library )?note\b") and _has(q, r"\b(?:library|note)\b") and not info:
+            add("new_note", "", "Opening a new library note.")
+        else:
+            m = re.search(r"\b(?:open|show(?: me)?|take me to|go to|browse|see|look at|bring up|pull up|let me see)\b\s+(?:me )?(?:the |my |all (?:of )?(?:the |my )?)?(.{2,40}?)\s+(?:shelf|file|notes|entries|kind|folder)\b", clean, re.I) \
+                or re.search(r"\b(?:library|shelf)\b.*?\b(?:on|for|at|called|named)\s+(?:the |my )?([a-z][a-z _-]{1,30})$", clean, re.I)
+            if m:
+                from . import helper as _h
+                sh = _h.resolve_shelf(m.group(1))
+                if sh:
+                    add("shelf", m.group(1).strip(), f"Opening the {sh[1]} shelf in the Library.")
+            if not seen and _has(q, r"\b(?:poems|myths|stats|statistics|documents)\b") and _has(q, r"\b(?:open|show|browse|go to|take me)\b") and _has(q, r"\blibrary\b|\bshelf\b"):
+                w = next(n for n in ("poems", "myths", "stats", "documents") if _has(q, r"\b" + n[:4]))
+                add("shelf", w, f"Opening the {w.title()} shelf in the Library.")
+
     # ---------------------------------------------------------------- theme
     if _has(q, r"\bdark\b|\bnight\b|\blight\b|\bbright\b|\bwhite\b|\b(?:theme|appearance|mode)\b|\bsystem\b") and not _has(q, r"\b(?:motion|animation)"):
         if not _has(q, r"\blight(?:er)?\s+(?:weight|touch)\b") and not info:
@@ -173,10 +220,11 @@ def plan(text: str, st: dict) -> dict:
         ("latin_click", r"\bclick(?:able|ing)?\b.*\blatin\b|\blatin\b.*\bclick|\blatin (?:words|lookup|dictionary|definitions?)\b|\bdictionary\b", "You can click Latin words for their meaning.", "Latin words are plain text now."),
         ("auto_speak", r"\bread(?:ing)? (?:the )?(?:answers?|replies|everything|it|them|to me)? ?(?:aloud|out loud|out)\b|\bread(?:ing)? (?:answers?|replies|to me|them to me)\b|\bout loud\b|\baloud\b|\bauto[- ]?speak\b|\btext[- ]to[- ]speech\b|\bspeak(?:ing)? (?:the |every )?(?:answers?|replies)\b|\btalk(?:ing)? (?:to me|back)\b|\btts\b|\bvoice (?:replies|answers)\b|\bnarrat\w+\b", "Answers will be read aloud.", "Answers won't be read aloud."),
         ("library", r"\blibrary\b|\bmy notes\b|\blook(?:ing)? things up\b|\blook ?ups?\b|\bsources?\b|\bciting\b|\bcitations?\b|\bretriev\w+\b", "Ovid will look things up in the library.", "Ovid will answer without the library."),
+        ("use_memory", r"\bmemory notes?\b|\bwhat you know about me\b|\bpersonal memory\b|\buse (?:my |the )?memor(?:y|ies)\b|\bremember(?:ing)? (?:things )?about me\b", "Ovid will use the memory notes about you.", "Ovid will ignore the memory notes (they stay saved)."),
         ("draw_me", r"\bdraw me\b|\bdraw(?:ing)? (?:when i|if i)\b|\bauto(?:matic(?:ally)?)? images?\b|\bpaint me\b", "'Draw me ...' will make pictures.", "'Draw me ...' will be treated as a normal message."),
     ]
     for tid, pat, on_msg, off_msg in toggles:
-        if tid in seen or not _has(q, pat):
+        if tid in seen or not _has(q, pat) or ({"new_note", "shelf", "remember", "forget"} & seen):
             continue
         if tid == "library" and _has(q, r"\b(?:open|go to|take me|show me) (?:the |my )?library\b|\blibrary tab\b|\bwhere (?:is|'s) the library\b"):
             continue
@@ -217,7 +265,7 @@ def plan(text: str, st: dict) -> dict:
             elif d2:
                 new = int(min(max(round((cur + d2 * 60 * (2 if _has(q, r"\ba lot\b|\bmuch\b") else 1)) / 10) * 10, 40), 500))
                 add("max_len", str(new), f"Answers can now be up to {new} tokens." if new != cur else f"That's already the {'longest' if d2 > 0 else 'shortest'} I can set ({cur} tokens).")
-        if _has(q, r"\bmemory\b|\bremember(?:ing)?\b|\bforget(?:ting)?\b|\bearlier (?:messages|exchanges)\b|\bcontext\b|\bconversation history\b") and not _has(q, r"\bmy name\b|\bforget my\b") and "memory" not in seen:
+        if _has(q, r"\bmemory\b|\bremember(?:ing)?\b|\bforget(?:ting)?\b|\bearlier (?:messages|exchanges)\b|\bcontext\b|\bconversation history\b") and not _has(q, r"\bmy name\b|\bforget my\b|\bmemory notes?\b|\babout me\b") and not ({"remember", "forget"} & seen) and "memory" not in seen:
             cur = int(st.get("memory", 6)); n = _num(q); d2 = _dir(q) or (-1 if _has(q, r"\bforget\b") else 1 if _has(q, r"\bremember\b") else 0)
             if n is not None and _has(q, r"\bto\b|\bat\b|\bexchanges?\b|\bmessages?\b|\bturns?\b"):
                 new = int(min(max(n, 0), 12)); add("memory", str(new), f"Ovid will remember the last {new} exchanges." if new else "Ovid won't remember earlier exchanges.")
@@ -306,4 +354,4 @@ def plan(text: str, st: dict) -> dict:
     if _has(q, r"\b(?:hide|close|collapse|show|open|expand)\b.*\bsidebar\b|\bsidebar\b.*\b(?:hide|close|collapse|show|open|expand)\b|\bchat list\b.*\b(?:hide|show)\b") and not info:
         hide = _has(q, r"\bhide\b|\bclose\b|\bcollapse\b")
         add("sidebar", "hide" if hide else "show", "Sidebar hidden." if hide else "Sidebar shown.")
-    return {"changes": out, "info": info}
+    return {"changes": out, "info": info, "answer": answer}

@@ -329,3 +329,11 @@ on your machine.
 - **Browse and filter:** list or grid, live word filter with highlights, sort, click an entry to read all of it, click a tag to filter by it. *Ask like Ovid* shows which entry he would quote for a question.
 - **Edit:** new, edit, delete and move notes between files, create, rename and delete files. The app keeps a `.bak` of a file before rewriting it, and a deleted file becomes `.txt.deleted`.
 - **Kinds are free-form:** write `kind: geo`, `kind: meta`, `kind: history`, anything.
+
+### Memory notes, the helper and answer faithfulness
+
+- **Memory notes:** short facts about you (Settings, Personalize, Memory notes). Add them by hand, or tell the helper "remember that I play piano" / "forget the piano one" / "what do you remember about me?". Ovid reads them as a `[Memory notes]` block; the "Use memory notes" switch turns that off without deleting them. Stored in `data/app/memory.json`, on this computer only.
+- **The helper knows the Library:** "show me my childhood notes" opens that shelf, "add a new note" opens the editor, and the library switch and *Notes per answer* (`library_k`, default 3) are settings it can change.
+- **Faithfulness:** Qwen now gets the top few notes (best first) with a stricter "answer only from the notes, say so if they do not cover it" prompt. Answers containing years, numbers or names that appear in none of the notes, your question or the chat get an amber "Not in my notes: check these" chip.
+- **Training:** the library option adds `rag_multi` (right note beside a distractor), `rag_gap` (note covers only part of the question) and `memory` examples (use, ignore when irrelevant, recall, none saved, never invent facts about you).
+- **Train the helper (optional):** `python -m ovid helper data` previews the examples and `python -m ovid helper train --steps 150` teaches a small Qwen (0.5B by default) to be the helper, with a short prompt. Or use the *Train the helper* box in Settings, Helper. The built-in rules keep working either way, and the app falls back to them if the trained model cannot load.

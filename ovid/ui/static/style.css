@@ -560,3 +560,12 @@ html { transition: none; }
 .entry .es { color: var(--text-3); max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .entry .eq { display: none; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); color: var(--text-2); font-size: 12.5px; } .entry.open .eq { display: block; } .entry .eq small { color: var(--text-3); font-weight: 650; }
 .lib-more { display: flex; justify-content: center; margin-top: 14px; }
+
+/* memory notes */
+.mem-add { display: flex; gap: 8px; } .mem-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.mem-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); animation: rise .25s both; }
+.mem-item > svg { width: 15px; height: 15px; color: var(--accent); flex: none; } .mem-item small { color: var(--text-3); font-size: 11px; font-weight: 650; }
+.cite-also { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; } .cite-also small { color: var(--text-3); font-weight: 650; } .cite-also .tag { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: var(--surface-3); color: var(--text-2); }
+.hb-train { margin: 0 0 10px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); } .hb-train summary { display: flex; align-items: center; gap: 8px; padding: 9px 12px; cursor: pointer; font-weight: 600; font-size: 13px; list-style: none; } .hb-train summary::-webkit-details-marker { display: none; }
+.hb-train summary svg { width: 15px; height: 15px; color: var(--accent); } .hb-train summary small { margin-left: auto; color: var(--text-3); font-weight: 600; }
+.hb-train-body { padding: 0 12px 12px; } .hb-train-body p { margin: 0 0 10px; color: var(--text-2); font-size: 12.5px; line-height: 1.5; } .hb-train-row { display: flex; align-items: center; gap: 12px; justify-content: space-between; } .hb-use { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }

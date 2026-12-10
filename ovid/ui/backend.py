@@ -104,6 +104,8 @@ class Engine:
             if d.name.endswith(".training"):                      # still being written by a running job
                 continue
             meta = Q.read_meta(d)
+            if meta.get("task") == "helper":                      # the help bot's own model is not a chat model
+                continue
             size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file()) / 1e6
             out.append({"file": d.name, "label": d.name, "preset": Q.slug(meta.get("base", d.name)), "stage": "qwen",
                         "kind": "Previous Qwen fine-tune" if d.name.endswith("_prev") else "Qwen fine-tune",
@@ -214,6 +216,12 @@ class Engine:
             gen["checks"] = ck.check(gen["text"]) if ck and not gen["error"] else []
         except Exception:                                      # never let the safety net break a chat
             gen["checks"] = []
+        try:
+            from .. import grounding
+            note = (gen.get("note") or {}).get("text")
+            gen["facts"] = grounding.unsupported(gen["text"], note, gen.get("_q", ""), gen.get("_history", ())) if note and not gen["error"] else []
+        except Exception:
+            gen["facts"] = []
 
     def reset_library(self) -> None:
         with self._lib_lock:
@@ -235,7 +243,7 @@ class Engine:
         self._gid += 1
         self._cancel = False
         self.gen = {"gid": self._gid, "chat": chat_id, "i": index, "text": "", "done": False, "error": None,
-                    "note": None, "stats": None, "stopped": False, "checks": []}
+                    "note": None, "stats": None, "stopped": False, "checks": [], "facts": [], "_q": line, "_history": history}
         threading.Thread(target=self._work, args=(self.gen, history, line, s), daemon=True).start()
         return {"ok": True, "gid": self._gid}
 
@@ -250,19 +258,23 @@ class Engine:
                 lib = self.library() if (s["library"] and not raw) else None
                 if self.stage == "qwen":
                     prompt = ""
-                    hit = lib.retrieve(ask.retrieval_query(history, line)) if lib is not None else None
+                    hits = lib.retrieve_many(ask.retrieval_query(history, line), k=max(1, min(int(s.get("library_k", 3)), 5))) if lib is not None else []
+                    hit = hits[0] if hits else None
                 elif raw:
                     prompt = line.replace("\\n", "\n")
                 else:
                     prompt, hit = ask.make_prompt(history, line, lib, tok, model.cfg.block_size, s["max_len"],
                                                   s["memory"])
                 if hit:
+                    from ..library import join_notes
                     gen["note"] = {"head": hit.entry.head, "kind": hit.entry.kind, "source": hit.entry.source,
                                    "score": round(hit.score, 1), "coverage": round(hit.coverage, 2),
-                                   "matched": hit.matched, "body": hit.entry.note(), "text": hit.entry.note()}
+                                   "matched": hit.matched, "body": hit.entry.note(),
+                                   "text": join_notes(hits) if self.stage == "qwen" else hit.entry.note(),
+                                   "also": [{"head": h.entry.head, "kind": h.entry.kind, "source": h.entry.source, "body": h.entry.note()} for h in (hits[1:] if self.stage == "qwen" else [])]}
                 grounded = bool(hit)
                 if self.stage == "qwen" and s.get("deep_think") and hasattr(model, "complete"):
-                    text = deepthink.run(model, history, line, hit.entry.note() if hit else None, s, gen, lambda: self._cancel)
+                    text = deepthink.run(model, history, line, gen["note"]["text"] if hit else None, s, gen, lambda: self._cancel)
                     gen["stopped"] = self._cancel
                     gen["text"] = text
                     ids.extend(model.tok(text, add_special_tokens=False)["input_ids"])
@@ -271,7 +283,7 @@ class Engine:
                 if self.stage == "qwen":
                     def on_text(t: str) -> None:
                         gen["text"] = t
-                    text = model.generate(history, line, hit.entry.note() if hit else None, s, on_text, lambda: self._cancel)
+                    text = model.generate(history, line, gen["note"]["text"] if hit else None, s, on_text, lambda: self._cancel)
                     gen["stopped"] = self._cancel
                     gen["text"] = text
                     ids.extend(model.tok(text, add_special_tokens=False)["input_ids"])
@@ -445,6 +457,7 @@ class Api:
         if self._engine.busy or self._img.busy:
             return {"error": "Ovid is still answering."}
         s = self._store.settings()
+        s["memory_notes"] = [m["text"] for m in self._store.memories()] if s.get("use_memory", True) else []
         m = re.match(r"^/(?:deep|think)\b\s*", text, re.I)
         if m:                                                    # /deep <question>: deep think for this one message
             text, s = text[m.end():].strip(), {**s, "deep_think": True}
@@ -512,6 +525,7 @@ class Api:
         m["note_text"] = g["note"]["text"] if g["note"] else None
         m["stats"] = g["stats"]
         m["checks"] = g.get("checks") or []
+        m["facts"] = g.get("facts") or []
         if g.get("thinking"):
             m["thinking"] = {"rounds": g["thinking"]["rounds"], "max": g["thinking"]["max"], "via": g["thinking"].get("via", ""), "secs": g["thinking"].get("secs", 0)}
         if g.get("kind") == "image":
@@ -728,15 +742,51 @@ class Api:
         ok, why = qwen_mlx.available()
         return {"mlx": ok, "mlx_why": why, "speech": stt.engines(), "dictionary": _latin.ready(), "engine": getattr(self._engine.model, "device", None) if self._engine.stage == "qwen" else None}
 
+    # ------------------------------------------------------------------ memory notes (what Ovid knows about you)
+    def memories(self) -> list[dict]:
+        return self._store.memories()
+
+    def memory_add(self, text: str) -> dict:
+        r = self._store.add_memory(text, "you")
+        return {**r, "memories": self._store.memories()}
+
+    def memory_delete(self, mid: str) -> dict:
+        r = self._store.forget_memory(mid)
+        return {**r, "memories": self._store.memories()}
+
+    def memory_clear(self) -> dict:
+        r = self._store.forget_memory("all")
+        return {**r, "memories": []}
+
     # ------------------------------------------------------------------ the help bot (Settings, Helper)
     def helper_catalog(self) -> list[dict]:
         keep = ("id", "type", "label", "icon", "tab", "row", "choices", "min", "max", "step", "fmt", "key")
         return [{k: c[k] for k in keep if k in c} for c in helper.CATALOG]
 
+    @staticmethod
+    def _helper_adapter() -> Path | None:
+        """The newest trained helper under checkpoints/ whose base model is on this computer."""
+        best = None
+        for d in Q.adapters():
+            meta = Q.read_meta(d)
+            if meta.get("task") == "helper" and not d.name.endswith((".training", "_prev")) and Q.is_cached(meta.get("base", "")):
+                if best is None or meta.get("trained_at", 0) > best[0]:
+                    best = (meta.get("trained_at", 0), d)
+        return best[1] if best else None
+
     def helper_info(self) -> dict:
         e = self._engine
         qwen = e.model is not None and e.stage == "qwen" and hasattr(e.model, "complete")
-        return {"engine": "qwen" if qwen else "offline", "model": e.name if qwen else ""}
+        ad = self._helper_adapter() if self._store.settings().get("helper_trained", True) and Q.available()[0] else None
+        base = {"trained": ad.name if ad else "", "has_trained": bool(self._helper_adapter()), "use_trained": bool(self._store.settings().get("helper_trained", True)),
+                "base": Q.BASES[0][0], "demo": DEMO}
+        if ad:
+            return {**base, "engine": "trained", "model": ad.name}
+        return {**base, "engine": "qwen" if qwen else "offline", "model": e.name if qwen else ""}
+
+    def helper_train(self, steps: int = 150, base: str = "") -> dict:
+        """Start the short helper training run (the same job runner as the Train tab; watch it there)."""
+        return self.train_start({"mode": "helper", "steps": steps, "base": base or Q.BASES[0][0]})
 
     def helper_do(self, tag_id: str, value: str = "") -> dict:
         r = helper.apply(self._store, tag_id, "" if value is None else str(value))
@@ -760,11 +810,25 @@ class Api:
 
     def _help_work(self, job: dict, turns: list, text: str) -> None:
         s = self._store.settings()
+        s["_memories"] = self._store.memories()
         try:
             e = self._engine
             plan = helper.helper_rules.plan(text, s)
-            if plan["changes"]:
+            if plan["changes"] or plan.get("answer"):
                 reply = helper.offline_reply(text, s)               # a clear request is handled by the rules: instant, and always real
+            elif job["engine"] == "trained" and e._busy.acquire(blocking=False):
+                try:
+                    lm = self._helper_lm()
+                    def on_text(t: str) -> None:
+                        job["text"] = helper.strip_tags(t) if helper.parse_tags(t) else ""
+                        job["streaming"] = True
+                    raw = lm.complete(helper.system_prompt(s, compact=True), turns + [(text, None)], s, on_text, lambda: self._help_cancel)
+                except Exception as ex:                             # the trained helper could not load: say so, then fall back to the rules
+                    job["note"] = f"The trained helper could not load ({type(ex).__name__}); using the built-in rules."
+                    raw = None
+                finally:
+                    e._busy.release()
+                reply = helper.reconcile(raw, text, s) if raw else helper.offline_reply(text, s)
             elif job["engine"] == "qwen" and e._busy.acquire(blocking=False):
                 try:
                     def on_text(t: str) -> None:
@@ -786,6 +850,17 @@ class Api:
         except Exception as ex:
             job["error"] = f"{type(ex).__name__}: {ex}"
         job["done"] = True
+
+    def _helper_lm(self):
+        ad = self._helper_adapter()
+        if ad is None:
+            raise RuntimeError("no trained helper")
+        if getattr(self, "_hlm", None) is None or self._hlm_name != ad.name:
+            from ..qwen import QwenChat
+            from ..train import pick_device
+            self._hlm = QwenChat(ad.name, self._engine.device or pick_device(self._store.settings()["device"]))
+            self._hlm_name = ad.name
+        return self._hlm
 
     def helper_poll(self) -> dict | None:
         return dict(self._help) if self._help else None
@@ -1055,6 +1130,18 @@ class Api:
             return [jobs.python_cmd("library", "build")], "Build library", ""
         if mode in ("qwen_download", "qwen_train"):
             return self._build_qwen(p, mode)
+        if mode == "helper":
+            base = str(p.get("base") or Q.BASES[0][0]).strip()
+            if not base or base.startswith("-") or len(base) > 200:
+                return [], "", "choose a base model"
+            ok, why = Q.available()
+            if DEMO:
+                return [[sys.executable, "-c", "print('demo: pretending to train the helper')"]], "Train the helper", ""
+            if not ok:
+                return [], "", why
+            if not Q.is_cached(base):
+                return [], "", f"{Path(base).name} is not downloaded yet. Train tab, Qwen, Download (the 0.5B is the small one)."
+            return [jobs.python_cmd("helper", "train", "--base", base, "--steps", str(n(p, "steps", 150, int, 20, 5000)))], "Train the helper", ""
         preset = p.get("preset", "small")
         if preset not in PRESETS:
             return [], "", f"unknown preset {preset}"
@@ -1177,7 +1264,7 @@ class Api:
             if err:
                 return {"error": err}
             job = jobs.Job(p.get("mode", "chat"), title, cmds)
-            job.preset = "qwen" if str(p.get("mode", "")).startswith("qwen") else p.get("preset", "")
+            job.preset = "qwen" if str(p.get("mode", "")).startswith("qwen") else "helper" if p.get("mode") == "helper" else p.get("preset", "")
             self._job = job.start()
             threading.Thread(target=self._watch, args=(job,), daemon=True).start()
             return {"id": job.id}

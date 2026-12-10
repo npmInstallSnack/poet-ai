@@ -8,6 +8,8 @@ irrelevant, ignore it.  So the examples are built with the *real* retriever, exa
   rag_notes   "Who was Hector?" / "Why does the Fasti stop at June?" + note               ->  say what the note says
   rag_ignore  ordinary questions where the retriever fired on something unrelated, or a distractor was added
               -> answer normally, as if the note were not there
+  rag_multi   the app now hands the model up to three notes: the right one next to a weaker runner-up  -> use the one that answers
+  rag_gap     the note covers part of the question  -> say what it says, then admit the rest is not in the notes
 
 A slice of entries is held out (never used as a training note, never retrievable while building examples); `python -m
 ovid library eval` then tests the model on those, with the library on and off.
@@ -108,21 +110,29 @@ def questions_for(lib: Library, e: Entry, rng: random.Random, n: int = 1) -> lis
 
 
 # ------------------------------------------------------------------------------------------
+_GAP_Q = ["Tell me more about {t}, with every detail you remember.", "Give me exact dates and numbers for {t}.", "Who else was involved in {t}, and what did they say?",
+          "What happened right after {t}? Be specific.", "Can you tell me everything about {t}, including the small details?"]
+_GAP_A = ["{first} Beyond that my notes say nothing, and I will not invent what I do not have.",
+          "That much I can tell you: {first} The rest is not in my notes, so I will not guess at it.",
+          "What my notes give me is this: {first} I have no more detail than that, and I would sooner say so than make something up."]
+
+
 def build_rag(base: dict[str, list[Ex]], rng: random.Random, holdout: float = 0.1, n_poem: int = 1800,
-              n_ignore: int = 1400, lib: Library | None = None) -> dict[str, list[Ex]]:
+              n_ignore: int = 1400, lib: Library | None = None, n_multi: int = 700, n_gap: int = 300) -> dict[str, list[Ex]]:
     lib = lib or L.load(rebuild=True)
     held = {e.id for e in lib.entries if is_held_out(e.id, holdout)} if holdout > 0 else set()
     L.HOLDOUT_FILE.write_text(json.dumps(sorted(held)), encoding="utf8")
     poems = [e for e in lib.entries if e.kind.startswith("poem") and e.id not in held]
     notes = [e for e in lib.entries if not e.kind.startswith("poem") and e.id not in held]
     openers = [ex.turns[0] for ex in base.get("persona", []) if ex.turns[0][0].lower().startswith(("hello", "hi", "who are you", "how are you"))]
-    out: dict[str, list[Ex]] = {"rag_poem": [], "rag_notes": [], "rag_ignore": []}
+    out: dict[str, list[Ex]] = {"rag_poem": [], "rag_notes": [], "rag_ignore": [], "rag_multi": [], "rag_gap": []}
 
     def add(cat: str, q: str, e_for_answer: Entry, hit: L.Hit | None = None) -> None:
-        hit = hit or lib.retrieve(q, exclude=held)
-        if not hit:
+        hits = [hit] if hit else lib.retrieve_many(q, k=3, exclude=held)         # the same notes the app would hand over
+        if not hits:
             return
-        turn = (q, answer_for(hit.entry, rng), hit.entry.note())
+        hit = hits[0]
+        turn = (q, answer_for(hit.entry, rng), L.join_notes(hits))
         turns = [turn]
         if openers and rng.random() < 0.25:                    # sometimes mid-conversation
             turns = [rng.choice(openers)[:2], turn]
@@ -137,6 +147,39 @@ def build_rag(base: dict[str, list[Ex]], rng: random.Random, holdout: float = 0.
             for _ in range(2 if not e.kind == "myth" else 1):
                 add("rag_notes", q, e)
 
+    # --- several notes at once: the right one next to a runner-up (or a plain distractor), in either order
+    own = [e for e in notes if e.kind not in ("stat",)]
+    rng.shuffle(own)
+    for e in own[:n_multi]:
+        qs = questions_for(lib, e, rng, 0)
+        if not qs:
+            continue
+        q = rng.choice(qs)
+        hits = lib.search(q, k=4, exclude=held)
+        if not hits or hits[0].entry.id != e.id or not hits[0].ok():
+            continue
+        extra = [h.entry for h in hits[1:] if h.entry.id != e.id and h.entry.kind != "stat"][:2] or [rng.choice(own)]
+        extra = [x for x in extra if x.id != e.id][:rng.randint(1, 2)]
+        if not extra:
+            continue
+        ordered = [e] + extra
+        rng.shuffle(ordered)
+        out["rag_multi"].append(Ex([(q, answer_for(e, rng), L.NOTE_SEP.join(x.note() for x in ordered))], f"multi:{e.id}"))
+
+    # --- a note that answers only part of the question
+    for e in own:
+        if len(out["rag_gap"]) >= n_gap:
+            break
+        first = re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", e.body).strip())[0].strip()
+        t = e.title.rstrip("?.! ")
+        if not first or len(first) < 25 or not t:
+            continue
+        low = t[0].lower() + t[1:]
+        q = rng.choice(_GAP_Q).format(t=low)
+        hit = lib.retrieve(q, exclude=held)
+        if hit and hit.entry.id == e.id:
+            out["rag_gap"].append(Ex([(q, rng.choice(_GAP_A).format(first=first), e.note())], f"gap:{e.id}"))
+
     # --- negatives: the retriever fired (or a distractor is present) but the note does not answer the question
     pool = [ex for cat in ("persona", "threads", "dialogue", "offtopic", "confused", "latin_dict", "english", "recite")
             for ex in base.get(cat, [])]
@@ -144,9 +187,10 @@ def build_rag(base: dict[str, list[Ex]], rng: random.Random, holdout: float = 0.
     spurious = 0
     for ex in pool:
         t = ex.turns[0]
-        hit = lib.retrieve(t[0], exclude=held)
+        hits = lib.retrieve_many(t[0], k=3, exclude=held)
+        hit = hits[0] if hits else None
         if hit and hit.entry.kind.startswith("poem") or (hit and hit.entry.kind == "myth"):
-            out["rag_ignore"].append(Ex([(t[0], t[1], hit.entry.note())] + list(ex.turns[1:]), f"ign:{ex.group}"))
+            out["rag_ignore"].append(Ex([(t[0], t[1], L.join_notes(hits))] + list(ex.turns[1:]), f"ign:{ex.group}"))
             spurious += 1
         if spurious >= n_ignore // 2:
             break

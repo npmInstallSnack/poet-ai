@@ -4,7 +4,7 @@
 
 const HB = { turns: [], msgs: [], busy: false, catalog: null, info: { engine: 'offline' }, gid: 0 };
 const TAG_RE = /\[([a-z_]+)(?::([^\[\]\n]{0,200}))?\]/g;
-const SUGGEST_HELP = ['Make it dark mode', 'The text is too small', 'Call me Sam', 'Turn off automatic chat titles', 'What is the scansion lab?', 'How do I add my PDFs?'];
+const SUGGEST_HELP = ['Remember that I love Minecraft', 'How do I add a note to the library?', 'Make it dark mode', 'The text is too small', 'Call me Sam', 'Turn off automatic chat titles', 'What is the scansion lab?', 'How do I add my PDFs?'];
 
 function hbSpec(id) { return (HB.catalog || []).find(c => c.id === id); }
 function hbSplit(text, final) {                       // -> [{t:'text', s} | {t:'tag', id, value, raw}]
@@ -32,6 +32,8 @@ function runNav(nav) {
   else if (nav.new_chat) { $('#modal-root').replaceChildren(); newChat(); }
   else if (nav.shortcuts) { openShortcuts(); }
   else if (nav.scan) { openScanLab(); }
+  else if (nav.library) { $('#modal-root').replaceChildren(); LB.shelf = nav.library; LB.q = ''; showView('library'); }
+  else if (nav.new_note) { $('#modal-root').replaceChildren(); showView('library'); setTimeout(() => noteEditor(null), 350); }
 }
 function flashRow(row) {
   const el = $$('.row-set, .stack-set').find(r => { const b = $('b', r); return b && b.textContent.trim() === row; });
@@ -50,15 +52,15 @@ function actionChip(spec, r) {
     if (spec.type === 'toggle') chip.append(h('span', { class: 'mini-sw' + (res.value ? ' on' : '') }, h('i')));
     else if (spec.type === 'slider') chip.append(h('span', { class: 'mini-bar' }, h('i', { style: `width:${Math.round((res.value - spec.min) / (spec.max - spec.min) * 100)}%` })));
     else if (spec.type === 'choice') chip.append(h('span', { class: 'ch' }, icon('chevron')));
-    else if (spec.type === 'text') chip.append(h('span', { class: 'ch go' }, icon('chevron')));
-    chip.title = { toggle: 'Click to switch it', slider: 'Click to adjust', choice: 'Click to choose another', text: 'Click to open this setting', nav: 'Click to go there again', action: 'Click to do it again' }[spec.type] || '';
+    else if (spec.type === 'text' || spec.type === 'memory') chip.append(h('span', { class: 'ch go' }, icon('chevron')));
+    chip.title = { toggle: 'Click to switch it', slider: 'Click to adjust', choice: 'Click to choose another', text: 'Click to open this setting', memory: 'Click to see your memory notes', nav: 'Click to go there again', action: 'Click to do it again' }[spec.type] || '';
   };
   let cur = r; paint(cur);
   const set = async v => { const res = await api('helper_do', spec.id, v); if (res.ok) { cur = res; adoptSettings(res); } paint(cur); chip.classList.remove('pop'); void chip.offsetWidth; chip.classList.add('pop'); return res; };
   const act = e => {
     if (!cur.ok) return;
     if (spec.type === 'toggle') set(cur.value ? 'off' : 'on');
-    else if (spec.type === 'text') jumpToSetting(spec);
+    else if (spec.type === 'text' || spec.type === 'memory') jumpToSetting(spec);
     else if (spec.type === 'nav' || spec.type === 'action') runNav(cur.nav);
     else if (spec.type === 'choice') {
       popover(chip, h('div', { class: 'chip-menu' }, spec.choices.map(([v, l]) => h('button', { class: 'menu-item' + (v === cur.value ? ' sel' : ''), onclick: async () => { closePopovers(); await set(String(v)); } }, h('span', { class: 'dot' + (v === cur.value ? ' on' : '') }), h('span', { class: 'grow name' }, l)))));
@@ -83,7 +85,7 @@ function hbBubble(m) {
     const key = i + ':' + p.raw, spec = hbSpec(p.id);
     if (!m.run[key]) {                              // first time this tag is complete: do it
       m.run[key] = { state: 'run' };
-      api('helper_do', p.id, p.value).then(res => { m.run[key] = { state: 'done', res }; if (res.ok) { adoptSettings(res); if (res.nav) runNav(res.nav); } const slot = $(`[data-key="${CSS.escape(key)}"]`, body.isConnected ? document : body); if (slot) slot.replaceWith(actionChip(spec, res)); });
+      api('helper_do', p.id, p.value).then(res => { m.run[key] = { state: 'done', res }; if (res.ok) { adoptSettings(res); if (res.nav) runNav(res.nav); if (res.memories && $('#mem-box')) renderMemory(); } const slot = $(`[data-key="${CSS.escape(key)}"]`, body.isConnected ? document : body); if (slot) slot.replaceWith(actionChip(spec, res)); });
     }
     const st = m.run[key];
     const el = st.state === 'done' ? actionChip(spec, st.res) : pendingChip(spec); el.dataset.key = key; body.append(' ', el, ' ');
@@ -122,14 +124,30 @@ async function hbSend(text) {
   HB.busy = false; HB.turns.push([text, bot.text]); hbPaint(); hbButtons();
 }
 function hbButtons() { const b = $('#hb-send'); if (b) { b.disabled = HB.busy; b.replaceChildren(icon(HB.busy ? 'stop' : 'send')); } const e = $('#hb-eng'); if (e) e.textContent = HB.info.engine === 'qwen' ? 'Qwen' : 'Built-in'; }
+function helperTrainBox() {
+  const i = HB.info, box = h('details', { class: 'hb-train' });
+  const start = async () => {
+    const r = await api('helper_train', 150, i.base); if (r.error) return toast(r.error, 'bad');
+    toast('Training the helper: watch it in the Train tab'); $('#modal-root').replaceChildren(); showView('train');
+  };
+  box.append(h('summary', {}, icon('bolt'), i.has_trained ? 'Trained helper' : 'Train the helper', h('small', {}, i.has_trained ? (i.use_trained ? 'in use' : 'off') : 'optional')),
+    h('div', { class: 'hb-train-body' },
+      h('p', {}, i.has_trained ? 'A small Qwen taught to run this app: it knows the settings, the Library tab and your memory notes, answers with a short prompt, and works even when no chat model is loaded.'
+        : 'Teach a small Qwen (0.5B) to be this helper. It takes a few minutes, needs the 0.5B model downloaded once (Train tab, Qwen), and makes the helper faster and better at free-form questions. The built-in rules keep working either way.'),
+      h('div', { class: 'hb-train-row' },
+        i.has_trained ? h('label', { class: 'hb-use' }, toggle(!!i.use_trained, async v => { await setSetting({ helper_trained: v }); HB.info = await api('helper_info'); }), 'Use it') : null,
+        h('button', { class: 'btn' + (i.has_trained ? '' : ' primary'), onclick: start }, icon('bolt'), i.has_trained ? 'Train again' : 'Train the helper (about 150 steps)'))));
+  return box;
+}
 async function helperPane() {
   HB.catalog = HB.catalog || await api('helper_catalog'); HB.info = await api('helper_info');
   const ta = h('textarea', { id: 'hb-in', rows: 1, placeholder: 'Ask how something works, or say what to change…', spellcheck: 'true' });
   ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); hbSend(); } e.stopPropagation(); });
   ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(120, ta.scrollHeight) + 'px'; });
   const pane = h('div', { class: 'helper' },
-    h('div', { class: 'hb-top' }, h('div', { class: 'hb-title' }, icon('wand'), h('b', {}, 'Helper'), h('span', { class: 'badge accent', id: 'hb-eng' }, HB.info.engine === 'qwen' ? 'Qwen' : 'Built-in')),
+    h('div', { class: 'hb-top' }, h('div', { class: 'hb-title' }, icon('wand'), h('b', {}, 'Helper'), h('span', { class: 'badge accent', id: 'hb-eng' }, HB.info.engine === 'trained' ? 'Trained helper' : HB.info.engine === 'qwen' ? 'Qwen' : 'Built-in')),
       h('button', { class: 'btn tiny', onclick: () => { HB.msgs = []; HB.turns = []; hbPaint(); } }, icon('refresh'), 'Clear')),
+    helperTrainBox(),
     h('div', { class: 'hb-msgs', id: 'hb-msgs' }),
     h('div', { class: 'hb-compose' }, ta, h('button', { class: 'send', id: 'hb-send', onclick: () => hbSend(), title: 'Send' }, icon('send'))),
     h('div', { class: 'hb-foot' }, 'This chat is not saved. I only change things you ask me to.'));

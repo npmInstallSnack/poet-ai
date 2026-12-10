@@ -22,7 +22,9 @@ SYSTEM = (
     "verses, and you admit that cheerfully if asked. Speak in the first person with warmth, wit and a poet's turn of "
     "phrase. Answer the question that was actually asked, in a short paragraph of two to five sentences (one sentence "
     "for a plain yes or no), and use what was said earlier in the conversation. When a [Library note] is given, base "
-    "your answer on it and invent nothing beyond it. Never invent a Latin quotation, a line number or a source: quote "
+    "your answer only on what the note says and invent nothing beyond it: no extra dates, names, numbers or places. If several notes are "
+    "given, use the one that answers the question and ignore the rest; if none of them answers it, say so plainly, in character, "
+    "instead of guessing. Never invent a Latin quotation, a line number or a source: quote "
     "Latin only when it appears in a [Library note], and otherwise say plainly that you do not have the text to hand. "
     "If you are asked about something modern or far from your world, "
     "say so lightly, in character, and offer what you do know. Never repeat yourself."
@@ -32,12 +34,20 @@ SYSTEM = (
 WEIGHTS = {
     "persona": 0.22, "threads": 0.17, "confused": 0.04, "offtopic": 0.05, "recite": 0.04, "translate": 0.03,
     "latin_dict": 0.07, "myth": 0.08, "english": 0.03,
-    "rag_poem": 0.08, "rag_notes": 0.12, "rag_ignore": 0.05,
+    "rag_poem": 0.08, "rag_notes": 0.12, "rag_ignore": 0.05, "rag_multi": 0.06, "rag_gap": 0.04, "memory": 0.05,
     "defer": 0.05, "cite": 0.04, "cite_none": 0.03,
 }
 DIALOGUE_WEIGHT = 0.04          # used only when the novel dialogue is switched on
 
 CACHE = PROCESSED / "qwen_sft.json"
+
+
+def memory_block(notes: list[str]) -> str:
+    """What the app remembers about the person.  The same wording is used in training, so the model learns when to use it."""
+    return ("[Memory notes] Things the person you are talking to told you about themselves, in their own words (\"I\" and \"my\" mean them), or the helper noted:\n"
+            + "\n".join(f"- {n}" for n in notes)
+            + "\nUse a memory note only when it really helps the answer, and never recite the list. If asked what you know about them, "
+              "tell them these notes and nothing more.")
 
 
 def system_extras(s: dict) -> str:
@@ -47,6 +57,9 @@ def system_extras(s: dict) -> str:
     custom = (s.get("custom_chat") or "").strip()[:1500]
     if name:
         out.append(f"The person you are talking to is called {name}. Use their name now and then, naturally, never in every reply.")
+    mem = [str(m).strip()[:220] for m in (s.get("memory_notes") or []) if str(m).strip()][:20]
+    if mem:
+        out.append(memory_block(mem))
     if custom:
         out.append("The person has also given you these instructions. Follow them as long as they do not conflict with the "
                    "rules above or make you invent a quotation:\n" + custom)
@@ -54,12 +67,23 @@ def system_extras(s: dict) -> str:
 
 
 def user_content(q: str, note: str | None) -> str:
-    return f"[Library note]\n{note}\n[/Library note]\n\n{q}" if note else q
+    if not note:
+        return q
+    if "\n\n---\n\n" in note:                                   # several notes (the best few the library found)
+        return f"[Library notes]\n{note}\n[/Library notes]\n\n{q}"
+    return f"[Library note]\n{note}\n[/Library note]\n\n{q}"
 
 
 def messages_for(turns: list, system: str = SYSTEM, final_answer: bool = True) -> list[dict]:
-    """turns: [(question, answer[, note]), ...]  ->  chat messages.  With final_answer=False the last turn has no
-    answer yet (this is the prompt to generate from)."""
+    """turns: [(question, answer[, note[, extra]]), ...]  ->  chat messages.  With final_answer=False the last turn has no
+    answer yet (this is the prompt to generate from).  `extra` on the FIRST turn is training-only: a dict of settings
+    ({"memory_notes": [...], "user_name": "Sam"}) that is added to the system prompt exactly as the app does at run time,
+    or a whole system prompt (str) for the helper bot."""
+    extra = turns[0][3] if turns and len(turns[0]) > 3 else None
+    if isinstance(extra, str):
+        system = extra
+    elif isinstance(extra, dict):
+        system = system + system_extras(extra)
     msgs = [{"role": "system", "content": system}]
     for i, t in enumerate(turns):
         q, a = t[0], t[1]
@@ -103,7 +127,7 @@ def encode(tok, turns: list, max_len: int) -> tuple[list[int], list[int]] | None
 def build_examples(seed: int = 1337, library: bool = True, library_holdout: float = 0.1, rebuild: bool = False,
                    say=print) -> dict[str, list[dict]]:
     """-> {category: [{"turns": [...], "group": str|None}]}.  Cached in data/processed/qwen_sft.json."""
-    key = {"seed": seed, "library": library, "holdout": library_holdout, "v": 2}
+    key = {"seed": seed, "library": library, "holdout": library_holdout, "v": 3}
     if CACHE.exists() and not rebuild:
         try:
             blob = json.loads(CACHE.read_text(encoding="utf8"))
@@ -123,6 +147,9 @@ def build_examples(seed: int = 1337, library: bool = True, library_holdout: floa
         rag = rag_data.build_rag(base, rng, holdout=library_holdout)
         base.update(rag)
         base.update(grounding_examples(base, rng))
+    if library:
+        from . import memory_data
+        base.update(memory_data.build_memory(base, rng))
     data = {cat: [{"turns": [list(t) for t in e.turns], "group": e.group} for e in ex] for cat, ex in base.items()}
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     CACHE.write_text(json.dumps({"key": key, "data": data}, ensure_ascii=False), encoding="utf8")
@@ -186,11 +213,12 @@ def grounding_examples(base: dict, rng: random.Random, n_defer: int = 500, n_cit
 
 
 def make_sampler(data: dict[str, list[dict]], dialogue: bool, val_frac: float, rng: random.Random,
-                 total_draws: int = 0, max_repeats: float = 4.0):
+                 total_draws: int = 0, max_repeats: float = 4.0, weights: dict | None = None):
     """-> (train_pool: [(cat, turns)], val_turns, weights).  Whole groups (an answer and its rephrasings, a whole
     conversation) go to validation together, so the validation number measures generalisation."""
-    weights = dict(WEIGHTS)
-    if dialogue:
+    custom = weights is not None
+    weights = dict(weights if custom else WEIGHTS)
+    if dialogue and not custom:
         weights["dialogue"] = DIALOGUE_WEIGHT
     train: dict[str, dict] = {}                       # category -> {answer: [turns, ...]}   (see below)
     val: list = []

@@ -270,6 +270,7 @@ function renderMessage(m, i, last) {
   if (m.note) col.append(citeCard(m.note));
   if (m.images && m.images.length) col.append(imageGrid(m));
   if (m.checks && m.checks.length) col.append(checkChips(m.checks));
+  if (m.facts && m.facts.length) col.append(factChip(m.facts));
   if (!pending && m.text && !m.error && S.settings.atlas !== false) { const slot = h('div', { class: 'atlas-slot' }); col.append(slot); fillAtlas(slot, m.text); }
   if (!pending) {
     const sp = actionBtn('speaker', 'Read aloud', () => toggleSpeak(i, m.text), 'speak'); sp.dataset.i = i;
@@ -299,6 +300,10 @@ function paintImgProgress(g) {
   if (!ph) { ph = h('div', { class: 'imgph' }, h('div', { class: 'shimmer' }), h('small', {}), h('div', { class: 'progress run' }, h('i'))); col.querySelector('.bubble').after(ph); }
   $('small', ph).textContent = g.status || 'Painting…'; const bar = $('.progress i', ph); bar.style.width = g.progress != null ? Math.round(g.progress * 100) + '%' : '35%';
 }
+function factChip(facts) {
+  return h('div', { class: 'qchips' }, h('div', { class: 'qchip partial', title: 'Ovid was told to use only his library notes. These specifics are not in them, in the question, or in the conversation, so they may be invented.' },
+    icon('info'), h('b', {}, 'Not in my notes: check these'), h('span', { class: 'q' }, facts.join(', '))));
+}
 function checkChips(checks) {
   const box = h('div', { class: 'qchips' });
   for (const c of checks) {
@@ -320,7 +325,8 @@ function citeCard(n) {
     const m = /lines?\s+(\d+)/i.exec(n.head || ''), isMet = /metamorph/i.test(n.head || '');
     bar.append(h('button', { class: 'btn tiny', onclick: () => openScanLab(latin.trim(), { meter: isMet ? 'hexameter' : m ? 'elegiac' : 'auto', startOdd: !m || (+m[1]) % 2 === 1 }) }, icon('wave'), 'Scan the Latin'));
   }
-  card.append(h('button', { class: 'cite-head', onclick: () => card.classList.toggle('open') }, icon('book'), n.head, h('span', { class: 'meta' }, label)), h('div', { class: 'cite-body' }, bar, view));
+  const also = (n.also || []).length ? h('div', { class: 'cite-also' }, h('small', {}, 'Also shown to Ovid: '), (n.also || []).map(a => h('span', { class: 'tag' }, a.head))) : null;
+  card.append(h('button', { class: 'cite-head', onclick: () => card.classList.toggle('open') }, icon('book'), n.head, h('span', { class: 'meta' }, label + ((n.also || []).length ? ` +${n.also.length}` : ''))), h('div', { class: 'cite-body' }, bar, view, also));
   return card;
 }
 function stuck() { const s = $('#scroller'); return s.scrollHeight - s.scrollTop - s.clientHeight < 140; }
@@ -576,7 +582,7 @@ async function renderTrain() {
         wantPre ? tnum('eval_every', 'Check progress every', 'steps (measures validation loss)', { min: 1 }) : null,
         wantChat ? tnum('sft_steps', 'Chat steps', 'Fine-tuning steps.', { min: 1, step: 50 }) : null,
         wantChat ? tnum('eval_every_chat', 'Check progress every', 'steps in chat stage', { min: 1 }) : null),
-      wantChat ? h('div', { style: 'margin-top:6px' }, tcheck('library', 'Teach it to use the library', 'Adds examples that quote retrieved poems and your notes.'),
+      wantChat ? h('div', { style: 'margin-top:6px' }, tcheck('library', 'Teach it to use the library', 'Adds examples that quote retrieved poems and your notes, use the best of several notes, admit when the notes only cover part of a question, and use your memory notes.'),
         tcheck('from_sft', 'Continue from the current chat model', 'Instead of restarting from the pre-trained weights.'),
         tcheck('skip_prepare', 'Skip rebuilding the chat data', 'Faster if nothing changed since last time.')) : null,
       wantPre ? tcheck('resume', 'Resume the last pre-training run', 'Continue where a stopped run left off.') : null),

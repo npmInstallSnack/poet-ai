@@ -152,3 +152,44 @@ def test_grounding_examples_follow_the_library():
     assert all(len(e.turns[0]) == 2 for e in g["defer"])                    # no note given: it must decline, not quote
     c = g["cite"][0].turns[1]; assert c[1] == "That is Metamorphoses 11, lines 1-4, in the English translation." and c[2]
     assert g["cite_none"][0].turns[1][1] in D._NONE_A and len(g["cite_none"][0].turns[1]) == 2
+
+
+def test_helper_training_and_the_app_using_the_trained_helper(tiny, tmp_path, monkeypatch):
+    import time
+    from ovid import helper_train as HT, qwen as Q, qwen_train as QT
+    from ovid.ui import backend, store
+    for mod in (Q, QT, backend):
+        monkeypatch.setattr(mod, "CKPT", tmp_path)
+    short = "You are the help assistant. Tags: [theme:dark|light]"
+    data = {c: [{"turns": [[f"q{i} make it dark", f"[theme:dark] Dark mode is on.", None, short]], "group": f"{c}{i}"} for i in range(12)] for c in HT.WEIGHTS}
+    monkeypatch.setattr(HT, "build_examples", lambda seed=1337, scale=1.0, say=print: data)
+    QT.main(["--task", "helper", "--base", str(tiny), "--steps", "3", "--batch-size", "1", "--grad-accum", "1", "--max-len", "400",
+             "--rank", "4", "--eval-every", "3", "--log-every", "1", "--device", "cpu"])
+    d = tmp_path / (Q.slug(str(tiny)) + "-helper")
+    meta = Q.read_meta(d)
+    assert meta["task"] == "helper" and meta["prompt"] == "compact" and meta["steps"] in (3,)
+    api = backend.Api(store.Store(tmp_path / "app"))
+    time.sleep(0.4)
+    assert [m for m in api.models() if m["stage"] == "qwen"] == []                    # the helper is not offered as a chat model
+    info = api.helper_info()
+    assert info["engine"] == "trained" and info["has_trained"] and info["model"] == d.name
+    api.settings({"helper_trained": False})
+    assert api.helper_info()["engine"] == "offline" and api.helper_info()["has_trained"]
+    api.settings({"helper_trained": True})
+    r = api.helper_send([], "what is the airspeed of a swallow?")                       # not a request the rules know: the trained model answers
+    assert r["ok"] and r["engine"] == "trained"
+    for _ in range(600):
+        j = api.helper_poll()
+        if j and j["done"]:
+            break
+        time.sleep(0.05)
+    assert j["done"] and not j["error"] and j["text"]                                    # random weights say nonsense, but it is checked, never a fake claim
+    r = api.helper_send([], "make it dark")                                              # the rules still decide a clear request
+    for _ in range(100):
+        j = api.helper_poll()
+        if j and j["done"] and j["gid"] == r["gid"]:
+            break
+        time.sleep(0.05)
+    assert "[theme:dark]" in j["text"]
+    p = api.train_preview({"mode": "helper", "steps": 80, "base": str(tiny)})
+    assert "helper" in p["commands"][0] and "--steps 80" in p["commands"][0]

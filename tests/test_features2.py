@@ -396,3 +396,124 @@ def test_quote_reaches_the_model_but_the_chat_keeps_the_plain_text(tmp_path, mon
 def test_atlas_map_has_the_new_drawing_data():
     m = atlas.atlas("Born 43 BC at Sulmo")["map"]
     assert len(m["labels"]) >= 10 and m["rivers"] and m["ridges"] and m["grid"] and m["land"]
+
+
+# ---------------------------------------------------------------- memory notes and the helper's library knowledge
+
+def test_memory_store_dedupes_caps_and_forgets(tmp_path):
+    from ovid.ui import store
+    st = store.Store(tmp_path)
+    assert st.add_memory("I'm in 9th grade", "helper")["ok"] and st.add_memory("i'm in 9th grade.")["duplicate"]
+    assert not st.add_memory("  ")["ok"]
+    st.add_memory("My favorite game is Minecraft")
+    assert [m["source"] for m in st.memories()] == ["helper", "you"]
+    assert st.forget_memory("minecraft")["ok"] and len(st.memories()) == 1
+    assert not st.forget_memory("zebra")["ok"]
+    for i in range(60):
+        r = st.add_memory(f"fact number {i}")
+    assert not r["ok"] and len(st.memories()) == st.MEMORY_MAX
+    assert st.forget_memory("all")["ok"] and st.memories() == []
+
+
+def test_helper_remembers_and_forgets_for_real(tmp_path):
+    from ovid.ui import helper, helper_rules as R, store
+    st = store.Store(tmp_path); s = st.settings()
+    p = R.plan("please remember that I play piano", s)
+    assert [c[0] for c in p["changes"]] == ["remember"]
+    r = helper.apply(st, "remember", p["changes"][0][1])
+    assert r["ok"] and st.memories()[0]["text"] == "I play piano" and st.memories()[0]["source"] == "helper"
+    s["_memories"] = st.memories()
+    assert "I play piano" in R.plan("what do you remember about me?", s)["answer"]
+    p = R.plan("forget that I play piano", s)
+    assert p["changes"][0][0] == "forget" and helper.apply(st, "forget", p["changes"][0][1])["ok"] and st.memories() == []
+    assert "nothing to forget" in R.plan("forget everything you know about me", {"_memories": []})["answer"]
+    assert R.plan("how do you remember things?", s)["changes"] == []
+    assert R.plan("call me Sam", s)["changes"][0][0] == "user_name"          # a name is not a memory note
+    assert R.plan("turn off memory notes", s)["changes"][0][:2] == ("use_memory", "off")
+    assert "remember" in helper.system_prompt(s) and "Library tab" in helper.system_prompt(s)
+
+
+def test_helper_opens_library_shelves(tmp_path, monkeypatch):
+    from ovid import library
+    from ovid.ui import helper, helper_rules as R, store
+    monkeypatch.setattr(library, "LIBRARY_DIR", tmp_path / "lib"); (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "exile.txt").write_text("title: Tomis\nkind: geo\n\nA cold town.\n")
+    assert helper.resolve_shelf("the Exile file") == ("file:exile.txt", "Exile") and helper.resolve_shelf("geo") == ("kind:geo", "geo")
+    assert helper.resolve_shelf("poems")[0] == "poems" and helper.resolve_shelf("nonsense") is None
+    p = R.plan("show me my exile notes", {})
+    assert p["changes"][0][:2] == ("shelf", "exile")
+    r = helper.apply(store.Store(tmp_path), "shelf", "geo")
+    assert r["ok"] and r["nav"] == {"library": "kind:geo"} and not helper.apply(store.Store(tmp_path), "shelf", "zzz")["ok"]
+    assert R.plan("add a new note to the library", {})["changes"][0][0] == "new_note"
+
+
+def test_ovid_gets_the_memory_notes_in_its_system_prompt():
+    from ovid import qwen_data as D
+    assert D.system_extras({}) == "" and "9th grade" in D.system_extras({"memory_notes": ["I'm in 9th grade"]})
+
+
+# ---------------------------------------------------------------- stricter library answers: several notes, memory training, claim checker
+
+def test_grounding_flags_specifics_the_notes_do_not_contain():
+    from ovid import grounding as G
+    note = "Tomis\nI was sent to Tomis in AD 8 by Augustus, and I never returned."
+    assert G.unsupported("Augustus sent me to Tomis in AD 8, and I never came home.", note, "Why Tomis?") == []
+    bad = G.unsupported("Augustus sent me to Tomis in AD 8 with 300 soldiers, and Cyprus was my first stop.", note, "Why Tomis?")
+    assert "300" in bad and "Cyprus" in bad and "Tomis" not in bad and "8" not in bad
+    assert G.unsupported("Anything at all, 1999.", None) == []                                   # no notes, nothing to check against
+    assert G.unsupported("He wrote “Arma gravi Numero” in 1999.", "x " * 3, "")[:1] == ["1999"]   # quotations are not names
+    assert [k for k, _ in G.specifics("I met Hector in 12 days.")] == ["num", "name"]
+
+
+def test_library_hands_the_model_a_best_note_first_and_a_stricter_prompt(monkeypatch):
+    from ovid import library as L, qwen_data as D
+    es = [L.Entry(id=f"n:{i}", kind="geo", title=t, text=x, group="G") for i, (t, x) in enumerate([
+        ("Tomis", "Tomis is a cold town on the Black Sea where I was sent."), ("Tomis winter", "The winter at Tomis froze the Danube solid."),
+        ("Sulmo", "Sulmo is the hill town where I was born."), ("Rome", "Rome was my city of verse and dinners.")] * 3)]
+    lib = L.Library(es)
+    hits = lib.retrieve_many("Tell me about the town of Tomis on the Black Sea", k=3)
+    assert 1 <= len(hits) <= 3 and "Tomis" in hits[0].entry.title
+    note = L.join_notes(hits)
+    assert ("---" in note) == (len(hits) > 1)
+    c = D.user_content("Q?", L.join_notes(hits + hits[:1]))
+    assert c.startswith("[Library notes]") and c.endswith("Q?") and D.user_content("Q?", "one note").startswith("[Library note]")
+    assert "invent nothing beyond it" in D.SYSTEM and "several notes" in D.SYSTEM
+    assert lib.retrieve_many("zebra quantum", k=3) == []
+
+
+def test_memory_training_examples_use_the_apps_own_system_prompt():
+    import random
+    from ovid import memory_data as M, qwen_data as D
+    from ovid.convo import Ex
+    out = M.build_memory({"persona": [Ex([("Were you exiled?", "Yes, in AD 8.")], "p")]}, random.Random(3), 20, 20, 10, 5, 10)["memory"]
+    kinds = {e.group.split(":")[1] for e in out}
+    assert kinds == {"use", "ignore", "recall", "empty", "unknown"}
+    ex = next(e for e in out if e.group.startswith("mem:use"))
+    sysmsg = D.messages_for(ex.turns)[0]["content"]
+    extra = ex.turns[0][3]
+    assert sysmsg == D.SYSTEM + D.system_extras(extra) and extra["memory_notes"][0] in sysmsg          # trained exactly as the app prompts
+    ign = next(e for e in out if e.group.startswith("mem:ignore"))
+    assert ign.turns[0][1] == "Yes, in AD 8."                                                           # the answer ignores the notes
+    assert M.second_person("I'm in 9th grade.") == "you are in 9th grade" and M.second_person("My favorite game is X.") == "your favorite game is X"
+
+
+# ---------------------------------------------------------------- the helper's training program
+
+def test_helper_training_data_is_valid_and_matches_the_apps_prompt():
+    import random
+    from ovid import helper_train as HT, qwen_data as D
+    from ovid.ui import helper as H
+    data = HT.build_examples(7, scale=0.15, say=lambda *a: None)
+    assert set(data) == set(HT.WEIGHTS) and all(data.values())
+    for cat, ex in data.items():
+        for e in ex:
+            q, a, note, system = e["turns"][0]
+            assert note is None and system.startswith("You are the help assistant") and q and a
+            for t in H.parse_tags(a):                       # every tag it teaches is one the app really has
+                assert t["id"] in H.BY_ID
+    mem = next(e for e in data["memory"] if "[remember:" in e["turns"][0][1])
+    assert D.messages_for(mem["turns"])[0]["content"] == mem["turns"][0][3]          # the example's own prompt becomes the system message
+    train, val, weights = D.make_sampler(data, False, 0.1, random.Random(1), 0, 0, HT.WEIGHTS)
+    assert val and set(weights) == set(HT.WEIGHTS) and D.draw(train, weights, random.Random(2))
+    full, compact = H.system_prompt({"theme": "dark"}), H.system_prompt({"theme": "dark"}, compact=True)
+    assert len(compact) < len(full) / 2 and "[remember:" in compact and "Library tab" in full

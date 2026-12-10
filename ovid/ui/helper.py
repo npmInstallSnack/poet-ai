@@ -48,6 +48,8 @@ CATALOG: list[dict] = [
      "desc": "How many earlier exchanges Ovid remembers."},
     {"id": "library", "key": "library", "type": "toggle", "label": "Use the library", "icon": "book", "tab": "chat", "row": "Use the library",
      "desc": "Let Ovid look things up in the poems, myths and your notes."},
+    {"id": "library_k", "key": "library_k", "type": "slider", "label": "Notes per answer", "icon": "book", "tab": "chat", "row": "Notes per answer", "min": 1, "max": 5, "step": 1, "fmt": "int",
+     "desc": "How many library notes a Qwen model is shown with each question (the best one first)."},
     {"id": "deep_think", "key": "deep_think", "type": "toggle", "label": "Deep think", "icon": "brain", "tab": "chat", "row": "Deep think",
      "desc": "Ovid thinks in private for a few rounds, then writes a much longer, more detailed answer (Qwen only)."},
     {"id": "deep_base", "key": "deep_base", "type": "toggle", "label": "Plain Qwen for deep think", "icon": "brain", "tab": "chat", "row": "Plain Qwen for deep think",
@@ -78,11 +80,20 @@ CATALOG: list[dict] = [
     {"id": "device", "key": "device", "type": "choice", "label": "Device", "icon": "cpu", "tab": "general", "row": "Device",
      "choices": [["auto", "Device: auto"], ["mps", "Apple GPU"], ["cuda", "NVIDIA GPU"], ["cpu", "CPU"]], "desc": "Where models run; applies the next time a model loads."},
     # things the page does (no setting changes)
+    {"id": "use_memory", "key": "use_memory", "type": "toggle", "label": "Use memory notes", "icon": "brain", "tab": "personal", "row": "Memory notes",
+     "desc": "Let Ovid read the memory notes about you (turn off and he ignores them; the notes stay saved)."},
+    # memory notes: short facts about the user, written by the helper
+    {"id": "remember", "type": "memory", "label": "Remember", "icon": "brain", "tab": "personal", "row": "Memory notes",
+     "desc": "Save a short note about the user (their words, e.g. [remember:I am in 9th grade and love Minecraft]). Only for lasting facts they shared or asked you to remember."},
+    {"id": "forget", "type": "memory", "label": "Forget", "icon": "trash", "tab": "personal", "row": "Memory notes",
+     "desc": "Delete memory notes: words from the note, or 'all'."},
     {"id": "view", "type": "nav", "label": "Go to", "icon": "chat", "choices": [["chat", "Chat"], ["images", "Images"], ["train", "Train"], ["library", "Library"]],
      "desc": "Switch tab: chat, images (gallery), train, library."},
     {"id": "settings", "type": "nav", "label": "Settings", "icon": "sliders", "choices": [[t, t.title()] for t in TABS], "desc": "Open a Settings tab."},
     {"id": "new_chat", "type": "action", "label": "New chat", "icon": "plus", "desc": "Start a new chat."},
     {"id": "sidebar", "type": "action", "label": "Sidebar", "icon": "sidebar", "choices": [["show", "Show sidebar"], ["hide", "Hide sidebar"]], "desc": "Show or hide the chat list."},
+    {"id": "shelf", "type": "nav", "label": "Library shelf", "icon": "book", "desc": "Open the Library on a shelf: a note file (childhood, exile ...), a kind (geo, history ...), or poems, myths, stats, documents, all."},
+    {"id": "new_note", "type": "action", "label": "New library note", "icon": "plus", "desc": "Open the Library's new-note form."},
     {"id": "shortcuts", "type": "action", "label": "Keyboard shortcuts", "icon": "kbd", "desc": "Show the shortcut list."},
     {"id": "scan", "type": "action", "label": "Scansion lab", "icon": "wave", "desc": "Open the scansion lab: mark long and short syllables in a Latin line."},
 ]
@@ -95,7 +106,11 @@ FEATURES = """\
 - Timeline and map: when an answer mentions a date or a place, a card shows those on Ovid's life timeline and a map of his world.
 - Images: type /image <description>, press the Image button, or say 'draw me ...'. The Images tab is a gallery with search, favorites (heart), folders and a full-size viewer.
 - Microphone button next to the message box: dictate a question.
-- Library tab: write your own notes, and add PDFs, Word or text documents; Ovid can look things up in them.
+- Library tab: everything Ovid can look up. The sidebar has shelves: Everything, one shelf per note file in data/library (childhood.txt shows as Childhood), a chip for every kind you use (fact, opinion, meta, geo, history ...), and the built-in Poems, Myths, Stats and Documents. Type words in the filter box to narrow the list, sort it, switch between list and grid, click an entry to read all of it, click a tag to filter by it.
+- Library notes: the New note button (or the pencil on an entry) writes a note into a file you choose; any kind word works; Move a note by changing its file. The plus beside Your files makes a new file; rename or delete a file with the icons on hover (a deleted file is kept as .txt.deleted). The app keeps a .bak of a file before rewriting it. Notes can also be written straight into the .txt files in data/library.
+- Ask like Ovid (button in the Library): type a question and see which entry Ovid would quote.
+- Documents: add PDFs, Word or text files at the bottom of the Library; Ovid can look things up in them.
+- Memory notes: short facts about you (Settings, Personalize, Memory notes). You or the helper can add and delete them; Ovid reads them to know you better. Say 'remember that ...' and the helper saves one.
 - Train tab: train your own Ovid from scratch, or fine-tune Qwen (a larger pretrained model).
 - Chats: double-click a chat to rename it, pin it, delete it (with Undo). Models can be given nicknames with the pencil in the model menu.
 - Press ? for keyboard shortcuts."""
@@ -111,12 +126,22 @@ User: stop naming my chats automatically
 You: [auto_title:off] Auto chat titles are off.
 User: take me to my pictures
 You: [view:images] Here is your gallery.
+User: remember that I'm in 9th grade
+You: [remember:I'm in 9th grade] Noted, I'll remember that.
+User: forget that I'm in 9th grade
+You: [forget:9th grade] Forgotten.
+User: show me my exile notes
+You: [shelf:exile] Here is your Exile shelf.
+User: how do I add a note to the library?
+You: Open the Library and press New note: pick a file, a kind (any word, like geo or history) and write the text. [new_note]
 User: how do I rename a chat?
 You: Double-click the chat's name in the sidebar, or hover it and click the pencil.
 """
 
 
-def system_prompt(settings: dict | None = None) -> str:
+def system_prompt(settings: dict | None = None, compact: bool = False) -> str:
+    """The helper's instructions.  `compact` is the short version used with a helper that was trained (python -m ovid helper train):
+    the knowledge of the features and the examples live in its weights, so only the tags, the current settings and the rules are sent."""
     lines = []
     for c in CATALOG:
         if c["type"] == "toggle":
@@ -125,20 +150,32 @@ def system_prompt(settings: dict | None = None) -> str:
             vals = "|".join(str(x[0]) for x in c["choices"])
         elif c["type"] == "slider":
             vals = f"a number {c['min']} to {c['max']}"
-        elif c["type"] == "text":
+        elif c["type"] in ("text", "memory"):
             vals = "any text"
+        elif c["id"] == "shelf":
+            vals = "a note file like childhood, a kind like geo, or poems|myths|stats|documents|all"
         else:
             vals = "(no value)"
-        lines.append(f"[{c['id']}:{vals}]  {c['desc']}" if vals != "(no value)" else f"[{c['id']}]  {c['desc']}")
+        what = c["label"] if compact else c["desc"]
+        lines.append(f"[{c['id']}:{vals}]  {what}" if vals != "(no value)" else f"[{c['id']}]  {what}")
+    if compact:
+        return ("You are the help assistant inside the Ovid-GPT desktop app. Be friendly and brief (1 to 3 sentences). You change things by writing tags; "
+                "the app performs them. Tags:\n" + "\n".join(lines) +
+                (("\n\nCURRENT SETTINGS\n" + "\n".join(f"- {c['label']}: {settings.get(c['key'])}" for c in CATALOG if c.get("key") and c["type"] != "text" and c["key"] in settings)) if settings else "") +
+                (("\n\nMEMORY NOTES\n" + "\n".join(f"- {m['text']}" for m in settings.get("_memories", [])[:30])) if settings and settings.get("_memories") else "") +
+                "\n\nRULES\n- Write the tag first, then one short sentence. Without the tag nothing happens, so never say you did something you did not tag.\n"
+                "- Only tag when the user wants the action; explain in words when they only ask how.\n- You cannot train models or delete chats; say where the button is.")
     return ("You are the help assistant inside the Ovid-GPT desktop app (a chat app where a small language model plays the Roman poet Ovid). "
             "You help the user with the app's settings and features. Be friendly, brief (1 to 3 sentences) and concrete.\n\n"
             "FEATURES\n" + FEATURES + "\n\nYOU CAN CHANGE THINGS by writing a tag in your reply. The app detects the tag and does it, then shows the user a chip. "
             "Only these tags exist; never invent others:\n" + "\n".join(lines) +
             (("\n\nCURRENT SETTINGS\n" + "\n".join(f"- {c['label']}: {settings.get(c['key'])}" for c in CATALOG if c.get("key") and c["type"] != "text" and c["key"] in settings)) if settings else "") +
+            (("\n\nMEMORY NOTES SAVED ABOUT THE USER\n" + "\n".join(f"- {m['text']}" for m in settings.get("_memories", [])[:30])) if settings and settings.get("_memories") else "") +
             "\n\nRULES\n- Write the tag FIRST, then one short sentence. The tag is what actually changes the setting: without it nothing happens.\n- When the user asks you to change or open something, include the matching tag in the same message, once per change.\n"
             "- Only write a tag when the user wants that action. When they only ask how something works, explain in words and write no tag.\n"
             "- Never say you did something unless you wrote its tag. If no tag fits, say where to click instead.\n"
             "- You cannot train models or delete chats for them; tell them where the button is.\n"
+            "- Write [remember:...] when the user asks you to remember something, or shares a lasting fact about themselves worth keeping (their grade, hobbies, goals); one short note in their own words. Never save passwords, addresses or anything sensitive. Say you saved it.\n"
             "- If a request is ambiguous, ask one short question.\n\nEXAMPLES\n" + EXAMPLES)
 
 
@@ -178,6 +215,8 @@ def display(c: dict, value) -> str:
     if t == "text":
         v = str(value)
         return f"{c['label']}: {v[:28] + '…' if len(v) > 28 else v}" if v else f"{c['label']}: cleared"
+    if t == "memory":
+        return str(value)[:60] if c["id"] == "remember" else str(value)
     if t in ("nav", "action") and c.get("choices"):
         for v, l in c["choices"]:
             if v == value:
@@ -191,6 +230,18 @@ def apply(store, tag_id: str, value: str = "", current: dict | None = None) -> d
     if not c:
         return {"ok": False, "error": f"I don't know a setting called {tag_id!r}."}
     value = (value or "").strip()
+    if c["type"] == "memory":
+        out = {"ok": True, "id": c["id"], "type": "memory", "label": c["label"], "icon": c["icon"], "tab": c["tab"], "row": c["row"]}
+        if c["id"] == "remember":
+            r = store.add_memory(value, "helper")
+            if not r["ok"]:
+                return {**out, "ok": False, "error": r["error"]}
+            return {**out, "value": r["memory"]["text"], "display": ("Already remembered: " if r.get("duplicate") else "Remembered: ") + r["memory"]["text"][:60], "memories": store.memories()}
+        r = store.forget_memory(value or "all")
+        if not r["ok"]:
+            return {**out, "ok": False, "error": "I couldn't find a memory note like that."}
+        n = len(r["removed"])
+        return {**out, "value": value, "display": f"Forgot {n} note{'s' if n != 1 else ''}", "memories": store.memories()}
     out = {"ok": True, "id": c["id"], "type": c["type"], "label": c["label"], "icon": c["icon"], "tab": c.get("tab"), "row": c.get("row")}
     t = c["type"]
     if t in ("nav", "action"):
@@ -205,6 +256,11 @@ def apply(store, tag_id: str, value: str = "", current: dict | None = None) -> d
             if v not in TABS:
                 return {**out, "ok": False, "error": f"There is no settings tab called {value!r}."}
             out.update(value=v, nav={"settings": v}, display="Open " + {"personal": "Personalize"}.get(v, v.title()) + " settings", tab=v)
+        elif c["id"] == "shelf":
+            sh = resolve_shelf(value)
+            if not sh:
+                return {**out, "ok": False, "error": f"There is no shelf called {value!r} in your library."}
+            out.update(value=value, nav={"library": sh[0]}, display="Library: " + sh[1])
         elif c["id"] == "sidebar":
             v = "hide" if value.lower() in ("hide", "off", "close", "collapse") else "show"
             out.update(value=v, nav={"sidebar": v}, display=display(c, v))
@@ -252,6 +308,30 @@ def apply(store, tag_id: str, value: str = "", current: dict | None = None) -> d
     return out
 
 
+def resolve_shelf(value: str) -> tuple[str, str] | None:
+    """'exile' -> ('file:exile.txt', 'Exile'); 'geo' -> ('kind:geo', 'geo'); 'poems' -> ('poems', 'Poems'); 'all' -> ('all', 'Everything')."""
+    from .. import library
+    v = re.sub(r"[^a-z0-9 _-]+", "", (value or "").lower().replace(".txt", "")).strip()
+    v = re.sub(r"^(?:the |my |a )", "", v)
+    v = re.sub(r"\s+(?:shelf|file|notes?|kind|folder|library)$", "", v).strip()
+    if v in ("", "all", "everything", "library", "home"):
+        return "all", "Everything"
+    for name in ("poems", "myths", "stats", "documents"):
+        if v in (name, name[:-1]):
+            return name, name.title()
+    if v in ("poem", "poetry"):
+        return "poems", "Poems"
+    kinds = set()
+    for f in sorted(library.LIBRARY_DIR.glob("*.txt")) if library.LIBRARY_DIR.exists() else []:
+        if v in (f.stem.lower(), library.pretty_name(f.stem).lower(), re.sub(r"[_-]+", " ", f.stem.lower())):
+            return f"file:{f.name}", library.pretty_name(f.stem)
+        for meta, _, _ in library.parse_notes(f.read_text(encoding="utf8"), f.stem):
+            kinds.add(library.clean_kind(meta.get("kind")))
+    if v in kinds:
+        return f"kind:{v}", v
+    return None
+
+
 # ---------------------------------------------------------------- the helper that needs no model
 from . import helper_rules  # noqa: E402
 
@@ -292,6 +372,8 @@ def offline_reply(text: str, settings: dict) -> str:
     p = helper_rules.plan(text, settings)
     if p["changes"]:
         return " ".join(m for _, _, m in p["changes"]) + " " + render_tags(p["changes"])
+    if p.get("answer"):
+        return p["answer"]
     if p["info"] or True:
         e = explain(text)
         if e:
@@ -329,6 +411,8 @@ def reconcile(reply: str, user_text: str, settings: dict) -> str:
     p = helper_rules.plan(user_text, settings)
     if p["changes"]:                                       # the rules understood a request the model fumbled
         return " ".join(m for _, _, m in p["changes"]) + " " + render_tags(p["changes"])
+    if p.get("answer"):
+        return p["answer"]
     claims = bool(_CLAIM.search(reply))
     asked = bool(_ACTION.search(user_text)) and not helper_rules.QUESTION.match(helper_rules._clean(user_text))
     if claims or asked:

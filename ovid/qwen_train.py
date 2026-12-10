@@ -50,6 +50,7 @@ def get_args(argv):
     ap.add_argument("--rebuild-data", action="store_true")
     ap.add_argument("--max-repeats", type=float, default=4.0,
                     help="show no distinct answer more than this many times on average (0 = off); stops canned lines being memorised")
+    ap.add_argument("--task", default="ovid", choices=["ovid", "helper"], help="helper: train the in-app help bot instead (python -m ovid helper train)")
     ap.add_argument("--from-adapter", default="", help="continue training an existing fine-tune (folder name)")
     return ap.parse_args(argv)
 
@@ -71,12 +72,18 @@ def main(argv: list[str] | None = None) -> None:
     rng = random.Random(a.seed)
     device = pick_device(a.device)
     dtype, precision = Q.pick_dtype(device, a.precision)
-    name = a.name or f"{Q.slug(a.base)}-ovid"
+    helper = a.task == "helper"
+    name = a.name or f"{Q.slug(a.base)}-{'helper' if helper else 'ovid'}"
     final_dir, tmp_dir = CKPT / name, CKPT / (name + ".training")
 
     # ---- data
-    data = D.build_examples(a.seed, library=not a.no_library, library_holdout=a.library_holdout, rebuild=a.rebuild_data)
-    train, val_turns, weights = D.make_sampler(data, a.dialogue, a.val_frac, rng, a.steps * a.batch_size * a.grad_accum, a.max_repeats)
+    if helper:
+        from . import helper_train as HT
+        data = HT.build_examples(a.seed)
+        train, val_turns, weights = D.make_sampler(data, False, max(a.val_frac, 0.08), rng, 0, 0, HT.WEIGHTS)
+    else:
+        data = D.build_examples(a.seed, library=not a.no_library, library_holdout=a.library_holdout, rebuild=a.rebuild_data)
+        train, val_turns, weights = D.make_sampler(data, a.dialogue, a.val_frac, rng, a.steps * a.batch_size * a.grad_accum, a.max_repeats)
     tok = AutoTokenizer.from_pretrained(a.base)
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
@@ -150,8 +157,8 @@ def main(argv: list[str] | None = None) -> None:
             shutil.rmtree(path)
         model.save_pretrained(path)
         meta = {"base": a.base, "steps": step, "val": val_loss, "rank": a.rank, "alpha": a.alpha, "lr": a.lr,
-                "system": D.SYSTEM, "trained_at": time.time(), "params_total_m": round(total / 1e6, 1),
-                "params_trained_m": round(n_train / 1e6, 2), "dialogue": a.dialogue, "library": not a.no_library}
+                "system": D.SYSTEM, "task": a.task, "trained_at": time.time(), "params_total_m": round(total / 1e6, 1),
+                "params_trained_m": round(n_train / 1e6, 2), "dialogue": a.dialogue, "library": not a.no_library, **({"prompt": "compact"} if helper else {})}
         (path / Q.META).write_text(json.dumps(meta, indent=1), encoding="utf8")
 
     stop = {"now": False}
@@ -219,7 +226,7 @@ def main(argv: list[str] | None = None) -> None:
         final_dir.rename(prev)
     tmp_dir.rename(final_dir)
     print(f"saved {final_dir}  ({sum(f.stat().st_size for f in final_dir.rglob('*') if f.is_file()) / 1e6:.0f} MB)", flush=True)
-    sample = ["Were you exiled?", "Why?"]
+    sample = ["make it dark mode", "remember that I play piano", "how do I add a library note?"] if helper else ["Were you exiled?", "Why?"]
     try:
         model.eval()
         model.config.use_cache = True
@@ -227,7 +234,13 @@ def main(argv: list[str] | None = None) -> None:
         for q in sample:
             from .qwen_data import messages_for, render
             turns = [(x, y, None) for x, y in hist] + [(q, None, None)]
-            ids = tok(render(tok, messages_for(turns, final_answer=False), True), add_special_tokens=False, return_tensors="pt")["input_ids"].to(device)
+            if helper:
+                from .ui import helper as HH
+                msgs = messages_for(turns, HH.system_prompt({"theme": "system", "text_size": 1.0}, compact=True), final_answer=False)
+                hist = []
+            else:
+                msgs = messages_for(turns, final_answer=False)
+            ids = tok(render(tok, msgs, True), add_special_tokens=False, return_tensors="pt")["input_ids"].to(device)
             end = tok.convert_tokens_to_ids("<|im_end|>")
             with torch.no_grad():
                 out = model.generate(input_ids=ids, max_new_tokens=90, do_sample=False,

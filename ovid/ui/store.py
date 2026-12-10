@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -20,7 +21,7 @@ DEFAULTS = {
     "theme": "system",          # system | light | dark
     "model": "",                # checkpoint file name, e.g. medium_sft.pt
     "temperature": 0.7, "top_k": 40, "top_p": 0.95, "repetition": 1.1,
-    "max_len": 220, "memory": 6, "library": True,
+    "max_len": 220, "memory": 6, "library": True, "library_k": 3,      # library_k: how many notes a Qwen model is shown (best first)
     "deep_think": False, "deep_rounds": 4, "deep_base": True,                  # deep think: private multi-round planning, then a long answer
     "auto_speak": False, "voice": "", "rate": 175,
     "device": "auto", "sidebar": True,
@@ -38,6 +39,8 @@ DEFAULTS = {
     "zoom": 1.0,                                      # the whole interface, 0.8 to 1.5
     "atlas": True,                                    # show the timeline and map under answers that mention a date or place
     "latin_click": True,                              # click a Latin word for its dictionary entry
+    "helper_trained": True,                           # use the trained helper (python -m ovid helper train) when one exists
+    "use_memory": True,                               # let Ovid read the memory notes (what you and the helper saved about you)
     "qwen_engine": "auto",                            # auto | torch | mlx
     "stt_model": "base",                              # tiny | base | small (offline speech-to-text, if you use the mic fallback)
 }
@@ -58,6 +61,49 @@ class Store:
         for d in (self.root, self.chats, self.runs):
             d.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+
+    # memory notes: short facts about the user, written by the user or by the helper bot -------------------------
+    MEMORY_MAX, MEMORY_LEN = 40, 220
+
+    def memories(self) -> list[dict]:
+        f = self.root / "memory.json"
+        try:
+            data = json.loads(f.read_text(encoding="utf8")) if f.exists() else []
+        except json.JSONDecodeError:
+            data = []
+        return [m for m in data if isinstance(m, dict) and m.get("text")]
+
+    def add_memory(self, text: str, source: str = "you") -> dict:
+        text = re.sub(r"\s+", " ", str(text or "")).strip().strip("\"“”")[:self.MEMORY_LEN].strip()
+        if len(text) < 3:
+            return {"ok": False, "error": "There is nothing to remember in that."}
+        with self._lock:
+            mem = self.memories()
+            for m in mem:
+                if m["text"].lower().rstrip(".") == text.lower().rstrip("."):
+                    return {"ok": True, "memory": m, "duplicate": True, "count": len(mem)}
+            if len(mem) >= self.MEMORY_MAX:
+                return {"ok": False, "error": f"Memory is full ({self.MEMORY_MAX} notes). Forget one first."}
+            m = {"id": uuid.uuid4().hex[:8], "text": text, "source": source if source in ("you", "helper") else "you", "ts": time.time()}
+            mem.append(m)
+            _write(self.root / "memory.json", mem)
+        return {"ok": True, "memory": m, "count": len(mem)}
+
+    def forget_memory(self, what: str) -> dict:
+        """`what` is a note id, "all", or words from the note.  -> the notes removed."""
+        what = str(what or "").strip()
+        with self._lock:
+            mem = self.memories()
+            if what.lower() in ("all", "everything", "*"):
+                gone = mem
+            else:
+                words = [w for w in re.findall(r"[a-z0-9']{3,}", what.lower()) if w not in ("the", "that", "about", "and", "for", "you", "know", "memory", "note", "notes")]
+                gone = [m for m in mem if m["id"] == what] or ([m for m in mem if words and all(w in m["text"].lower() for w in words)]
+                                                              or [m for m in mem if words and sum(w in m["text"].lower() for w in words) >= max(1, (len(words) + 1) // 2)][:1])
+            if gone:
+                ids = {m["id"] for m in gone}
+                _write(self.root / "memory.json", [m for m in mem if m["id"] not in ids])
+        return {"ok": bool(gone), "removed": gone}
 
     # settings --------------------------------------------------------------------------
     def settings(self) -> dict:

@@ -22,6 +22,7 @@ function stack(label, hint, control) { return h('div', { class: 'stack-set' }, h
 
 // ---------------------------------------------------------------- settings
 const TABS = [['general', 'General', 'sliders'], ['personal', 'Personalize', 'user'], ['chat', 'Chat', 'chat'], ['images', 'Images', 'image'], ['voice', 'Voice', 'speaker'], ['data', 'Data', 'folder'], ['helper', 'Helper', 'wand']];
+let MEMBOX = null;
 async function openSettings(tab) {
   tab = TABS.some(t => t[0] === tab) ? tab : (S.settingsTab || 'general'); S.settingsTab = tab;
   const io = await api('image_options'), ei = await api('engine_info');
@@ -41,6 +42,9 @@ async function openSettings(tab) {
       stack('What should Ovid call you?', 'Used in the greeting, and Qwen models will use it in conversation.', txt(s.user_name, v => setSetting({ user_name: v.slice(0, 40) }).then(() => { if (!S.chat) renderThread(); }), { ph: 'e.g. Sam', w: 220 })),
       h('div', { class: 'notice soft' }, S.stage === 'qwen' ? 'Your Qwen model follows these.' : 'Custom instructions are followed by Qwen models. The from-scratch model is too small to follow free-form instructions, so it only uses your name in its greeting.'),
       stack('Custom instructions', 'Added on top of Ovid’s built-in persona and honesty rules. They can’t switch off the rule about not inventing quotations.', area(s.custom_chat, v => setSetting({ custom_chat: v }), { ph: 'e.g. Keep answers short. Explain Latin words when you use them. I’m in 9th grade.', rows: 6 })),
+      h('div', { class: 'section' }, 'Memory'),
+      setRow('Use memory notes', 'Ovid reads the notes below to know you better. Turn off and he ignores them (they stay saved).', toggle(s.use_memory !== false, v => setSetting({ use_memory: v }))),
+      stack('Memory notes', 'Short facts about you. You can add them here, or tell the helper “remember that I ...” (Settings, Helper). Stored only on this computer.', (MEMBOX = h('div', { id: 'mem-box' }))),
       h('div', { class: 'section' }, 'Chat titles'),
       setRow('Name chats automatically', 'Instead of copying your first message.', toggle(s.auto_title, v => setSetting({ auto_title: v }))),
       setRow('Let Qwen polish titles', 'A quick extra pass a moment after the answer. Never replaces a name you chose.', toggle(s.smart_title, v => setSetting({ smart_title: v })))],
@@ -51,6 +55,7 @@ async function openSettings(tab) {
       setRow('Repetition penalty', 'Above 1 discourages loops. Quoting a library note ignores it.', slider(1, 1.6, 0.01, s.repetition, v => setSetting({ repetition: v }), v => v.toFixed(2))),
       setRow('Maximum answer length', 'In tokens (about 4 characters each).', slider(40, 500, 10, s.max_len, v => setSetting({ max_len: v }))),
       setRow('Memory', 'How many earlier exchanges Ovid remembers.', slider(0, 12, 1, s.memory, v => setSetting({ memory: v }))),
+      setRow('Notes per answer', 'How many library notes a Qwen model sees with each question (best first). More gives it more to choose from; one is the strictest.', slider(1, 5, 1, s.library_k || 3, v => setSetting({ library_k: v }))),
       setRow('Use the library', 'Look up poems, myths, stats and your notes.', toggle(s.library, v => setSetting({ library: v }))),
       setRow('Deep think', S.stage === 'qwen' ? 'Ovid thinks privately for a few rounds, then writes a much longer, detailed answer. Also: start a message with /deep.' : 'Needs a Qwen model (pick one from the model menu). Also: start a message with /deep.', toggle(!!s.deep_think, v => setSetting({ deep_think: v }).then(updateComposer))),
       setRow('Plain Qwen for deep think', 'Plan and write with the plain Qwen, without the Ovid fine-tune: it follows instructions much better. Loads a second copy the first time (extra memory).', toggle(s.deep_base !== false, v => setSetting({ deep_base: v }))),
@@ -72,6 +77,8 @@ async function openSettings(tab) {
       setRow('Delete all chats', 'Cannot be undone. Pictures made in a chat are deleted with it.', h('button', { class: 'btn danger', onclick: async () => { if (await confirmDialog('Delete every chat?', 'All saved conversations will be removed.', 'Delete all')) { await api('clear_chats'); S.chat = null; await refreshChats(); renderThread(); toast('All chats deleted'); } } }, icon('trash'), 'Delete'))],
   };
   body.append(...(await panes[tab]()));
+  if (tab === 'personal') renderMemory();
+
   const rail = h('div', { class: 'tab-rail', role: 'tablist' }, TABS.map(([id, label, ic]) => h('button', { class: 'tab' + (id === tab ? ' on' : ''), role: 'tab', onclick: () => openSettings(id) }, icon(ic), label)));
   const close = () => { $('#modal-root').replaceChildren(); updateComposer(); };
   const old = $('.modal.wide', $('#modal-root'));
@@ -254,4 +261,18 @@ async function renderDocs() {
   card.replaceChildren(...[h('h3', {}, icon('folder'), 'Your documents'), h('p', { class: 'sub' }, 'Ovid can look things up in your own readings: class handouts, vocab lists, essays. He quotes the passage and names the file.'), zone, input, status,
     docs.length ? h('div', { class: 'doc-list' }, docs.map(d => h('div', { class: 'doc-item' }, icon('note'), h('div', { class: 'grow' }, h('b', {}, d.name), h('small', {}, `${d.chunks} pieces${d.pages ? ' · ' + d.pages + ' pages' : ''} · ${d.kb} KB · ${fmtDate(d.added)}`)),
       h('button', { class: 'icon-btn sm', title: 'Remove this document', onclick: async () => { if (await confirmDialog('Remove “' + d.name + '”?', 'Ovid will forget it. Your original file is untouched.', 'Remove')) { await api('docs_remove', d.id); renderDocs(); toast('Removed'); } } }, icon('trash'))))) : null].filter(Boolean));
+}
+
+
+// ---------------------------------------------------------------- memory notes (Settings, Personalize)
+async function renderMemory() {
+  const box = MEMBOX; if (!box) return;
+  const list = await api('memories');
+  const inp = h('input', { class: 'inp', placeholder: 'e.g. I am in 9th grade and love Minecraft', maxlength: 220, 'aria-label': 'New memory note' });
+  const add = async () => { const t = inp.value.trim(); if (!t) return; const r = await api('memory_add', t); if (r.error) return toast(r.error, 'bad'); inp.value = ''; toast(r.duplicate ? 'Already remembered' : 'Remembered'); renderMemory(); };
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') add(); });
+  box.replaceChildren(h('div', { class: 'mem-add' }, inp, h('button', { class: 'btn primary', onclick: add }, icon('plus'), 'Remember')),
+    list.length ? h('div', { class: 'mem-list' }, list.map(m => h('div', { class: 'mem-item' }, icon(m.source === 'helper' ? 'wand' : 'user'), h('span', { class: 'grow' }, m.text), h('small', { title: m.source === 'helper' ? 'Saved by the helper' : 'Added by you' }, m.source === 'helper' ? 'helper' : 'you'),
+      h('button', { class: 'icon-btn sm', title: 'Forget this', 'aria-label': 'Forget this note', onclick: async () => { await api('memory_delete', m.id); renderMemory(); } }, icon('trash'))))) : h('div', { class: 'empty-state' }, 'Nothing saved yet.'),
+    list.length > 1 ? h('button', { class: 'btn', style: 'margin-top:8px', onclick: async () => { if (await confirmDialog('Forget everything?', `All ${list.length} memory notes will be deleted.`, 'Forget all')) { await api('memory_clear'); renderMemory(); } } }, icon('trash'), 'Forget all') : null);
 }

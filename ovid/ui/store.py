@@ -23,6 +23,10 @@ DEFAULTS = {
     "max_len": 220, "memory": 6, "library": True,
     "auto_speak": False, "voice": "", "rate": 175,
     "device": "auto", "sidebar": True,
+    # images (optional): see ovid/ui/images.py
+    "img_backend": "local", "img_model": "stabilityai/sd-turbo", "img_url": "", "img_key": "",
+    "img_steps": 0, "img_guidance": -1.0, "img_size": 512, "img_style": True, "img_negative": "",
+    "img_auto": True,       # "draw me ..." in the chat box makes an image (/image always does)
 }
 
 

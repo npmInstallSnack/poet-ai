@@ -41,6 +41,7 @@ const ICONS = {
   leaf: '<path d="M12 3c4.5 2.6 6.5 6.6 5.5 11-.7 3-2.8 5.2-5.5 7-2.7-1.8-4.8-4-5.5-7C5.5 9.6 7.5 5.6 12 3z"/><path d="M12 21V9"/>',
   chart: '<path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/>', play: '<path d="M7 4l13 8-13 8V4z" fill="currentColor"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>', folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>', db: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
   note: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>',
 };
@@ -69,7 +70,7 @@ async function api(name, ...args) {
 // ---------------------------------------------------------------- state
 const S = {
   settings: {}, models: [], chats: [], chat: null, loaded: '', stage: '', device: '', view: 'chat',
-  busy: false, gen: null, speaking: null, nativeTTS: false, demo: false, data: {}, voices: [], search: '', pendingIdx: null,
+  busy: false, imageMode: false, gen: null, speaking: null, nativeTTS: false, demo: false, data: {}, voices: [], search: '', pendingIdx: null,
 };
 
 function toast(msg, kind = '') {
@@ -127,7 +128,7 @@ function newChat() { if (S.busy) return; S.chat = null; showView('chat'); render
 const SUGGEST = [
   ['About him', 'Were you exiled?'], ['Verses', 'Do you have lines about a storm at sea?'],
   ['Myth', 'Who was Hector?'], ['Latin', 'How do I say hello in Latin?'],
-  ['Numbers', 'How much of your poetry was written in exile?'], ['Advice', 'What advice do you have about love?'],
+  ['Numbers', 'How much of your poetry was written in exile?'], ['Image', '/image Daedalus and Icarus at sunrise'],
 ];
 function renderThread(jump = false) {
   const th = $('#thread'); th.replaceChildren();
@@ -163,14 +164,38 @@ function renderMessage(m, i, last) {
   if (pending && !m.text) bubble.replaceChildren(h('span', { class: 'thinking' }, h('i'), h('i'), h('i')));
   const col = h('div', { class: 'bubble-col' }, h('div', { class: 'who' }, 'Ovid'), bubble);
   if (m.note) col.append(citeCard(m.note));
+  if (m.images && m.images.length) col.append(imageGrid(m));
   if (!pending) {
     const sp = actionBtn('speaker', 'Read aloud', () => toggleSpeak(i, m.text), 'speak'); sp.dataset.i = i;
     const acts = h('div', { class: 'actions' }, actionBtn('copy', 'Copy', () => copyText(m.text)), sp);
     if (last) acts.append(actionBtn('refresh', 'Regenerate', regenerate));
-    if (m.stats) acts.append(h('span', { class: 'stats', title: m.stats.model }, `${m.stats.tokens} tok · ${m.stats.tps}/s${m.stopped ? ' · stopped' : ''}`));
+    if (m.stats) acts.append(h('span', { class: 'stats', title: m.stats.model }, m.images && m.images.length ? `${m.stats.secs}s · ${m.stats.backend}` : `${m.stats.tokens} tok · ${m.stats.tps}/s${m.stopped ? ' · stopped' : ''}`));
     col.append(acts);
   }
   return h('div', { class: 'msg ovid' + (last ? ' last' : ''), 'data-i': i }, h('div', { class: 'avatar' }, icon('leaf')), col);
+}
+const imgCache = new Map();
+function loadImg(id) { if (!imgCache.has(id)) imgCache.set(id, api('image', id)); return imgCache.get(id); }
+function imageGrid(m) {
+  const box = h('div', { class: 'imgs' });
+  for (const id of m.images) {
+    const im = h('img', { class: 'gen-img', alt: m.prompt || 'generated image', title: 'Click to enlarge' });
+    const wrap = h('div', { class: 'imgcard' }, im, h('div', { class: 'imgbar' },
+      h('button', { class: 'btn', onclick: async () => { const r = await api('image_save', id); toast(r.error || 'Saved to ' + r.path); } }, icon('download'), 'Save'),
+      h('button', { class: 'btn', onclick: () => copyText(m.prompt || '') }, icon('copy'), 'Copy prompt')));
+    loadImg(id).then(u => { if (u) im.src = u; else wrap.classList.add('gone'); });
+    im.onclick = () => lightbox(id, m.prompt); box.append(wrap);
+  }
+  return box;
+}
+function lightbox(id, prompt) {
+  const close = () => $('#modal-root').replaceChildren(); const im = h('img', { class: 'lb-img', alt: prompt || '' }); loadImg(id).then(u => { im.src = u; });
+  $('#modal-root').replaceChildren(h('div', { class: 'scrim', onmousedown: e => { if (e.target.classList.contains('scrim')) close(); } }, h('div', { class: 'lb' }, im, h('div', { class: 'lb-cap' }, prompt || ''))));
+}
+function paintImgProgress(g) {
+  const col = $(`.msg[data-i="${g.i}"] .bubble-col`); if (!col) return; let ph = $('.imgph', col);
+  if (!ph) { ph = h('div', { class: 'imgph' }, h('div', { class: 'shimmer' }), h('small', {}), h('div', { class: 'progress run' }, h('i'))); col.querySelector('.bubble').after(ph); }
+  $('small', ph).textContent = g.status || 'Painting…'; const bar = $('.progress i', ph); bar.style.width = g.progress != null ? Math.round(g.progress * 100) + '%' : '35%';
 }
 function citeCard(n) {
   const card = h('div', { class: 'cite' });
@@ -187,7 +212,8 @@ function scrollDown(instant = false) { const s = $('#scroller'); s.style.scrollB
 function updateComposer() {
   const btn = $('#btn-send'); btn.replaceChildren(icon(S.busy ? 'stop' : 'send')); btn.classList.toggle('stop', S.busy);
   btn.disabled = !S.busy && !$('#input').value.trim(); btn.title = S.busy ? 'Stop (Esc)' : 'Send (Enter)';
-  $('#input').placeholder = S.loaded && S.stage !== 'sft' ? 'Type the start of a poem…' : 'Ask Ovid anything…';
+  $('#input').placeholder = S.imageMode ? 'Describe an image…' : S.loaded && S.stage !== 'sft' ? 'Type the start of a poem…' : 'Ask Ovid anything…';
+  const ci = $('#chip-image'); if (ci) ci.classList.toggle('on', S.imageMode);
   const lib = S.settings.library && S.stage === 'sft';
   $('#hint').textContent = S.loaded ? `${S.loaded.replace('.pt', '')} · library ${lib ? 'on' : 'off'} · Enter to send, Shift+Enter for a new line` : 'No model loaded';
   const chip = $('#chip-library'); chip.classList.toggle('on', !!S.settings.library); chip.style.display = S.stage === 'sft' || !S.loaded ? '' : 'none';
@@ -195,7 +221,8 @@ function updateComposer() {
 function autoGrow() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(200, t.scrollHeight) + 'px'; updateComposer(); }
 async function send(text) {
   text = (text ?? $('#input').value).trim(); if (!text || S.busy) return;
-  if (!S.loaded) { toast('Pick a model first', 'bad'); openModelMenu(); return; }
+  if (S.imageMode && !text.startsWith('/')) text = '/image ' + text;
+  if (!S.loaded && !/^\s*\/(image|imagine|draw|img)\b/i.test(text)) { toast('Pick a model first', 'bad'); openModelMenu(); return; }
   $('#input').value = ''; autoGrow();
   const r = await api('send', S.chat ? S.chat.id : '', text);
   if (r.error) { toast(r.error, 'bad'); return; }
@@ -209,6 +236,7 @@ async function genLoop() {
     if (g && S.chat && g.chat === S.chat.id && g.i === S.pendingIdx) {
       const el = $(`.msg[data-i="${g.i}"] .bubble`);
       if (el) { if (g.text) { el.classList.remove('error'); el.textContent = g.text; el.classList.add('cursor'); } if (stuck()) scrollDown(true); }
+      if (g.kind === 'image' && !g.done) paintImgProgress(g);
       if (g.note && !$(`.msg[data-i="${g.i}"] .cite`)) $(`.msg[data-i="${g.i}"] .bubble-col .bubble`).after(citeCard(g.note));
     }
     if (g && g.done) { S.busy = false; if (S.chat && g.chat === S.chat.id) S.chat = await api('chat', g.chat); renderThread(); if (g.error) toast(g.error, 'bad'); await refreshChats(); paintTop(); break; }
@@ -309,6 +337,7 @@ function selectEl(options, value, onchange, cls = 'inp') { const s = h('select',
 
 // ---------------------------------------------------------------- settings
 async function openSettings(section) {
+  const io = await api('image_options');
   if (S.nativeTTS && !S.voices.length) S.voices = await api('voices');
   const s = S.settings; const body = h('div', { class: 'modal-body' });
   body.append(h('div', { class: 'section' }, 'Appearance'),
@@ -326,6 +355,7 @@ async function openSettings(section) {
     S.nativeTTS ? setRow('Voice', 'Voices installed on this Mac.', selectEl([['', 'System default'], ...S.voices.map(v => [v.name, `${v.name} (${v.lang})`])], s.voice, v => setSetting({ voice: v }), 'inp')) : setRow('Voice', 'Uses your browser voice.', h('span', { class: 'badge' }, 'browser')),
     setRow('Speed', 'Words per minute.', slider(90, 300, 5, s.rate, v => setSetting({ rate: v }))),
     setRow('Try it', '', h('button', { class: 'btn', onclick: () => { stopSpeak(); api('speak', 'Salve! I am Ovid. Ask me about love, exile, or the myths.').then(r => { if (r.engine === 'browser') { const u = new SpeechSynthesisUtterance(r.text); speechSynthesis.speak(u); } }); } }, icon('speaker'), 'Speak')),
+    ...imageSettings(io, s),
     h('div', { class: 'section' }, 'Computer and data'),
     setRow('Device', 'Applied the next time a model loads. Auto = GPU if there is one.', selectEl([['auto', 'Auto'], ['mps', 'Apple GPU (mps)'], ['cuda', 'NVIDIA (cuda)'], ['cpu', 'CPU']], s.device, v => setSetting({ device: v }))),
     setRow('Data folder', 'Chats, settings and training runs live in data/app/.', h('button', { class: 'btn', onclick: () => api('reveal', 'data') }, icon('folder'), 'Show')),
@@ -333,6 +363,30 @@ async function openSettings(section) {
   const close = () => { $('#modal-root').replaceChildren(); updateComposer(); };
   $('#modal-root').replaceChildren(h('div', { class: 'scrim', onmousedown: e => { if (e.target.classList.contains('scrim')) close(); } }, h('div', { class: 'modal' }, h('div', { class: 'modal-head' }, h('h2', {}, 'Settings'), h('button', { class: 'icon-btn', onclick: close }, icon('x'))), body)));
   if (section) setTimeout(() => $('#' + section).scrollIntoView({ block: 'start' }), 20);
+}
+
+function txt(value, onchange, o = {}) { const i = h('input', { class: 'inp', type: o.type || 'text', placeholder: o.ph || '', value, autocomplete: 'off', spellcheck: 'false', style: 'width:260px' }); i.addEventListener('change', () => onchange(i.value.trim())); return i; }
+function imageSettings(io, s) {
+  const be = s.img_backend, info = io.backends.find(b => b.id === be) || io.backends[0], reopen = () => openSettings('sec-img');
+  const set = patch => async v => { await setSetting(typeof patch === 'function' ? patch(v) : patch); };
+  const rows = [h('div', { class: 'section', id: 'sec-img' }, 'Images'),
+    setRow('Image engine', 'Make pictures with /image …, the Image button, or “draw me …”.', selectEl(io.backends.map(b => [b.id, b.label]), be, async v => { const b = io.backends.find(x => x.id === v); await setSetting({ img_backend: v, img_model: b.model, img_url: b.url }); reopen(); }))];
+  if (be === 'local') {
+    const known = io.local_models.map(m => [m.id, m.label]); if (!known.some(k => k[0] === s.img_model)) known.push([s.img_model, s.img_model]);
+    rows.push(setRow('Model', 'Downloads once from Hugging Face. Needs: pip install diffusers transformers accelerate safetensors.', selectEl(known, s.img_model, set(v => ({ img_model: v })))));
+  }
+  if (be === 'a1111' || be === 'openai') rows.push(setRow('Server address', be === 'a1111' ? 'Start AUTOMATIC1111 or Forge with --api.' : 'Any OpenAI-compatible images endpoint.', txt(s.img_url, set(v => ({ img_url: v })), { ph: info.url })));
+  if (be === 'huggingface' || be === 'openai') rows.push(setRow('Model', 'The model id on that service.', txt(s.img_model, set(v => ({ img_model: v })))));
+  if (be === 'huggingface' || be === 'openai') rows.push(setRow('API key', 'Stored only in data/app/ on this computer.', txt(s.img_key, set(v => ({ img_key: v })), { type: 'password', ph: 'paste a key' })));
+  if (be === 'huggingface' || (be === 'openai' && !/127\.0\.0\.1|localhost/.test(s.img_url))) rows.push(h('div', { class: 'notice', style: 'margin:6px 0' }, 'With this engine, your image prompts are sent over the internet to that service. Local engines never do.'));
+  rows.push(setRow('Size', 'Pixels per side. Bigger is slower.', selectEl([256, 384, 512, 768, 1024].map(n => [String(n), n + ' × ' + n]), String(s.img_size), v => setSetting({ img_size: +v }))),
+    setRow('Steps', 'Auto picks a good number for the model.', slider(0, 60, 1, s.img_steps, v => setSetting({ img_steps: v }), v => v ? v : 'auto')),
+    setRow('Prompt strength', 'How closely to follow the words. Turbo and FLUX models want auto.', slider(-1, 15, 0.5, s.img_guidance, v => setSetting({ img_guidance: v }), v => v < 0 ? 'auto' : v.toFixed(1))),
+    setRow('Roman fresco style', 'Adds “ancient Roman fresco…” to every prompt so pictures fit Ovid.', toggle(s.img_style, v => setSetting({ img_style: v }))),
+    setRow('Avoid', 'Things to keep out of the picture (when the model supports it).', txt(s.img_negative, set(v => ({ img_negative: v })), { ph: 'blurry, text, modern' })),
+    setRow('“Draw me…” works', 'Also treat “draw/paint/sketch …” as an image request.', toggle(s.img_auto, v => setSetting({ img_auto: v }))),
+    setRow('Check it', '', h('button', { class: 'btn', onclick: async () => { const r = await api('image_test'); toast(r.message, r.ok ? '' : 'bad'); } }, icon('check'), 'Test')));
+  return rows;
 }
 
 // ---------------------------------------------------------------- views
@@ -375,6 +429,8 @@ async function boot() {
     if (mod && e.key === ',') { e.preventDefault(); openSettings(); }
     if (e.key === '/' && document.activeElement === document.body && S.view === 'chat') { e.preventDefault(); input.focus(); }
   });
+  const ci = h('button', { class: 'chip', id: 'chip-image', title: 'Make an image instead of a text answer', onclick: () => { S.imageMode = !S.imageMode; updateComposer(); $('#input').focus(); } }, icon('image'), 'Image');
+  $('#btn-send').before(ci);
   autoGrow(); input.focus(); if (typeof bootExtras === 'function') bootExtras();
 }
 window.addEventListener('DOMContentLoaded', boot);

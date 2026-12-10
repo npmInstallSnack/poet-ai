@@ -104,6 +104,26 @@ answer length, memory, voice (uses the macOS `say` voices) and device.
   separate process, so you can chat or close the tab meanwhile.
 * **Library tab**: write your own notes (what Ovid should know), and test which entry a question retrieves.
 
+### Images (optional)
+
+Ovid can also draw. In the chat type `/image Daedalus and Icarus at sunrise`, press the **Image** button
+in the message box, or just say "draw me a laurel wreath". Pick the engine in Settings, Images:
+
+| engine | what it is | where your prompt goes |
+|---|---|---|
+| On this computer | Stable Diffusion family via `diffusers` (SD-Turbo is about 2 GB and fine on an 8 GB Mac; FLUX.1 schnell is best on the 48 GB Mac) | stays on your computer |
+| AUTOMATIC1111 / Forge | start it with `--api`, point the app at `http://127.0.0.1:7860` | stays on your computer |
+| Hugging Face API | free token, any hosted text-to-image model | sent to Hugging Face |
+| OpenAI-compatible API | Together or any `/images/generations` endpoint | sent to that service |
+
+```bash
+pip install diffusers transformers accelerate safetensors     # only for the "on this computer" engine
+```
+
+The first local image downloads the model once. Pictures are saved in `data/app/images/` with the chat
+(deleting the chat deletes them), and every prompt gets "ancient Roman fresco" style added unless you turn that off.
+API keys live only in `data/app/settings.json` on your computer.
+
 Flags: `--browser` (open in your web browser instead of a window), `--demo` (fake fast training, to try
 the UI), `--port N`, `--debug`. Everything is stored in `data/app/` and nothing leaves your computer.
 

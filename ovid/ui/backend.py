@@ -22,11 +22,12 @@ from .. import tokenizer as T
 from ..model import GPT, GPTConfig, PRESETS
 from ..paths import CKPT, PROCESSED, RAW, ROOT
 from ..train import load_ckpt, pick_device
-from . import jobs
+from . import images, jobs
 from .store import Store
 from .tts import Speaker, clean_for_speech
 
 DEMO = bool(os.environ.get("OVID_UI_DEMO"))
+MASK = "••••••••"                                     # what the page sees instead of an API key
 _NAME = re.compile(r"^(?P<preset>[a-z0-9]+)_(?P<stage>sft|pretrain)(?P<prev>_prev)?\.pt$")
 
 
@@ -203,7 +204,9 @@ class Api:
         self._store = store or Store()
         self._engine = Engine(self._store)
         self._speaker = Speaker()
+        self._img = images.ImageGen(self._store.root / "images")
         self._job: jobs.Job | None = None
+        self._active = self._engine
         self._lock = threading.Lock()
         threading.Thread(target=self._warm, daemon=True).start()
 
@@ -221,15 +224,22 @@ class Api:
     # ------------------------------------------------------------------ app state
     def state(self) -> dict:
         s = self._store.settings()
-        return {"settings": s, "models": self._engine.models(), "chats": self._store.list_chats(),
+        return {"settings": self._pub(s), "models": self._engine.models(), "chats": self._store.list_chats(),
                 "loaded": self._engine.name, "stage": self._engine.stage,
                 "device": str(self._engine.device) if self._engine.device else str(pick_device(s["device"])),
                 "native_tts": self._speaker.native, "demo": DEMO, "busy": self._engine.busy,
                 "library": bool(self._engine.lib), "library_error": self._engine.lib_error,
                 "platform": sys.platform, "data": self._data_status()}
 
+    @staticmethod
+    def _pub(s: dict) -> dict:
+        return {**s, "img_key": MASK if s.get("img_key") else ""}
+
     def settings(self, patch: dict | None = None) -> dict:
-        return self._store.set_settings(patch) if patch else self._store.settings()
+        if patch:
+            patch = {k: v for k, v in patch.items() if not (k == "img_key" and v == MASK)}
+            return self._pub(self._store.set_settings(patch))
+        return self._pub(self._store.settings())
 
     # ------------------------------------------------------------------ models
     def models(self) -> list[dict]:
@@ -255,6 +265,10 @@ class Api:
     def delete_chat(self, cid: str) -> bool:
         if self._engine.gen and self._engine.gen["chat"] == cid and self._engine.busy:
             self._engine.stop()
+        c = self._store.get_chat(cid)
+        for m in (c or {}).get("messages", []):
+            for iid in m.get("images", []):
+                self._img.delete(iid)
         return self._store.delete_chat(cid)
 
     def rename_chat(self, cid: str, title: str) -> bool:
@@ -299,17 +313,31 @@ class Api:
         return self._ask(chat, msgs[:-1], msgs[-1]["text"])
 
     def _ask(self, chat: dict, before: list, text: str) -> dict:
-        if self._engine.busy:
+        if self._engine.busy or self._img.busy:
             return {"error": "Ovid is still answering."}
+        s = self._store.settings()
+        want = images.parse_request(text, s["img_auto"])
+        if want is not None:
+            now = time.time()
+            msgs = list(before) + [{"role": "user", "text": text, "ts": now},
+                                   {"role": "assistant", "text": "", "ts": now, "pending": True}]
+            r = self._img.start(chat["id"], len(msgs) - 1, want, s, self._engine.device or pick_device(s["device"]))
+            if r.get("error"):
+                return r
+            self._active = self._img
+            chat["messages"] = msgs
+            self._store.save_chat(chat)
+            return {"ok": True, "chat": chat, "gid": r["gid"]}
+        self._active = self._engine
         history = []
         for u, a in zip(before[0::2], before[1::2]):
-            if u["role"] == "user" and a["role"] == "assistant" and a.get("text"):
+            if u["role"] == "user" and a["role"] == "assistant" and a.get("text") and not a.get("images"):
                 history.append((u["text"], a["text"], a.get("note_text")))
         now = time.time()
         msgs = list(before) + [{"role": "user", "text": text, "ts": now},
                                {"role": "assistant", "text": "", "ts": now, "pending": True}]
         chat["messages"], chat["model"] = msgs, self._engine.name
-        r = self._engine.start(chat["id"], len(msgs) - 1, history, text, self._store.settings())
+        r = self._engine.start(chat["id"], len(msgs) - 1, history, text, s)
         if r.get("error"):
             return r
         self._store.save_chat(chat)
@@ -317,11 +345,12 @@ class Api:
 
     def stop(self) -> bool:
         self._engine.stop()
+        self._img.stop()
         return True
 
     def poll(self) -> dict:
         """Called by the page ~15x per second while Ovid is answering."""
-        g = self._engine.gen
+        g = self._img.job if self._active is self._img else self._engine.gen
         if g is None:
             return {"gen": None, "speaking": self._speaker.speaking()}
         out = dict(g)
@@ -342,6 +371,10 @@ class Api:
         m["note"] = g["note"]
         m["note_text"] = g["note"]["text"] if g["note"] else None
         m["stats"] = g["stats"]
+        if g.get("kind") == "image":
+            m["images"], m["prompt"] = g["images"], g["prompt"]
+            if g["error"] or g["stopped"] or not g["images"]:
+                m["text"] = "" if g["stopped"] else m["text"]
         if chat["title"] == "New chat" and not chat.get("title_set"):
             first = next((x["text"] for x in chat["messages"] if x["role"] == "user"), "")
             chat["title"] = (first[:46] + ("…" if len(first) > 46 else "")) or "New chat"
@@ -357,6 +390,8 @@ class Api:
         for m in c["messages"]:
             who = "**You**" if m["role"] == "user" else "**Ovid**"
             lines += [f"{who}: {m['text']}", ""]
+            if m.get("images"):
+                lines += [f"*[image: {m.get('prompt', '')}]*", ""]
             if m.get("note"):
                 lines += [f"> library: {m['note']['head']}", ""]
         d = Path.home() / "Downloads"
@@ -388,12 +423,34 @@ class Api:
         return False
 
     def reveal(self, what: str = "data") -> bool:
-        target = {"data": ROOT / "data", "library": ROOT / "data" / "library", "checkpoints": CKPT}.get(what, ROOT)
+        target = {"data": ROOT / "data", "library": ROOT / "data" / "library", "checkpoints": CKPT,
+                  "images": self._store.root / "images"}.get(what, ROOT)
         opener = {"darwin": "open", "win32": "explorer"}.get(sys.platform, "xdg-open")
         if shutil.which(opener):
             subprocess.Popen([opener, str(target)])
             return True
         return False
+
+    # ------------------------------------------------------------------ images
+    def image(self, iid: str) -> str | None:
+        return self._img.data_url(iid)
+
+    def image_save(self, iid: str) -> dict:
+        p = self._img.path(iid)
+        if not p:
+            return {"error": "That image is gone."}
+        d = Path.home() / "Downloads"
+        d = d if d.exists() else Path.home()
+        out = d / f"ovid-image-{iid}{p.suffix}"
+        shutil.copyfile(p, out)
+        return {"path": str(out)}
+
+    def image_options(self) -> dict:
+        return {"backends": [{"id": k, "label": v["label"], "model": v["model"], "url": v["url"]} for k, v in images.BACKENDS.items()],
+                "local_models": [{"id": i, "label": l} for i, l in images.LOCAL_MODELS]}
+
+    def image_test(self) -> dict:
+        return self._img.test(self._store.settings())
 
     # ------------------------------------------------------------------ library
     def lib_search(self, query: str) -> dict:

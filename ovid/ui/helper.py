@@ -50,6 +50,8 @@ CATALOG: list[dict] = [
      "desc": "Let Ovid look things up in the poems, myths and your notes."},
     {"id": "deep_think", "key": "deep_think", "type": "toggle", "label": "Deep think", "icon": "brain", "tab": "chat", "row": "Deep think",
      "desc": "Ovid thinks in private for a few rounds, then writes a much longer, more detailed answer (Qwen only)."},
+    {"id": "deep_base", "key": "deep_base", "type": "toggle", "label": "Plain Qwen for deep think", "icon": "brain", "tab": "chat", "row": "Plain Qwen for deep think",
+     "desc": "Deep think plans and writes with the plain Qwen (no Ovid fine-tune), which follows instructions much better. Uses extra memory."},
     {"id": "deep_rounds", "key": "deep_rounds", "type": "slider", "label": "Thinking rounds", "icon": "sliders", "tab": "chat", "row": "Most thinking rounds", "min": 1, "max": 6, "step": 1, "fmt": "int",
      "desc": "The most rounds of thinking before Ovid answers. He stops sooner if his outline is already deep enough."},
     {"id": "atlas", "key": "atlas", "type": "toggle", "label": "Timeline and map", "icon": "map", "tab": "chat", "row": "Timeline and map",

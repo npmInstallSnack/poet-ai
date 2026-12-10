@@ -21,7 +21,7 @@ DEFAULTS = {
     "model": "",                # checkpoint file name, e.g. medium_sft.pt
     "temperature": 0.7, "top_k": 40, "top_p": 0.95, "repetition": 1.1,
     "max_len": 220, "memory": 6, "library": True,
-    "deep_think": False, "deep_rounds": 4,                  # deep think: private multi-round planning, then a long answer
+    "deep_think": False, "deep_rounds": 4, "deep_base": True,                  # deep think: private multi-round planning, then a long answer
     "auto_speak": False, "voice": "", "rate": 175,
     "device": "auto", "sidebar": True,
     # images (optional): see ovid/ui/images.py

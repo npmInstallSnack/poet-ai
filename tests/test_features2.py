@@ -190,23 +190,35 @@ def test_documents_through_api_and_latin_and_defaults(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- deep think
 
+LONG = ("**Short answer** Because the poem is about change itself, and I mean that in every sense.\n\n" + "**Why it matters** Stories bend and people turn into trees, stars and birds, and the poem asks what stays the same. " * 12)
+
+
 class _FakeQwen:
-    """Scripted stand-in for Qwen: plays back think-rounds, then an answer, and records every prompt it was given."""
+    """Scripted stand-in for Qwen.  `think` replies play back in order; the answer is LONG unless `answers` says otherwise."""
     class tok:
         @staticmethod
         def __call__(text, add_special_tokens=False):
             return {"input_ids": list(range(len(text.split())))}
 
-    def __init__(self, verdicts):
-        self.verdicts, self.calls, self.tok = list(verdicts), [], self.tok()
+    def __init__(self, verdicts, answers=None, plain=None):
+        self.verdicts, self.answers, self.calls, self.tok = list(verdicts), list(answers or []), [], self.tok()
+        self._plain = plain
 
-    def complete(self, system, turns, s, on_text=None, cancelled=lambda: False, max_new=260, temp=0.2):
-        self.calls.append({"system": system, "user": turns[-1][0], "max_new": max_new, "temp": temp})
+    def plain(self):
+        return self._plain or self
+
+    def complete(self, system, turns, s, on_text=None, cancelled=lambda: False, max_new=260, temp=0.2, prefix=""):
+        self.calls.append({"system": system, "user": turns[-1][0], "max_new": max_new, "temp": temp, "prefix": prefix})
         if "private thinking mind" in system:
             v = self.verdicts.pop(0)
-            text = f"- note {len(self.calls)}\n- more detail\n{v}"
+            text = v if len(v.split()) > 3 and not v.startswith("[") else f"- note {len(self.calls)}: Augustus, Tomis and the poem's theme of change run through this.\n- more detail about the {len(self.calls)} point\n- outline: origins, change, power, legacy\n{v}"
+        elif self.answers:
+            text = self.answers.pop(0)
+        elif "Write ONE section" in turns[-1][0]:
+            text = "A concrete paragraph about the section. " * 12
         else:
-            text = "**Short answer** Yes.\n\n**Why** Because of reasons. " * 20
+            text = LONG
+        text = prefix + text if prefix and not text.startswith(prefix) else text
         if on_text:
             on_text(text)
         return text
@@ -219,9 +231,9 @@ def test_deep_think_keeps_thinking_until_ready_and_answers_long():
     assert [r["verdict"] for r in gen["thinking"]["rounds"]] == ["more", "more", "ready"] and gen["thinking"]["active"] is False
     assert "[MORE]" not in gen["thinking"]["rounds"][0]["text"] and "note 1" in gen["thinking"]["rounds"][0]["text"]
     assert len(m.calls) == 4 and "DEEP DIVE" in m.calls[-1]["system"] and m.calls[-1]["max_new"] >= 800
-    assert "note 1" in m.calls[-1]["user"] and "note 3" in m.calls[-1]["user"]      # the answer sees all the notes
+    assert "note 3" in m.calls[-1]["user"]                                   # the answer is written from the latest notes
     assert "note 1" in m.calls[1]["user"] and "last round" not in m.calls[2]["user"]
-    assert out.startswith("**Short answer**") and gen["text"] == out
+    assert out.startswith("**Short answer**") and gen["text"] == out and deepthink.words(out) >= deepthink.MIN_WORDS
 
 
 def test_deep_think_minimum_rounds_cap_and_cancel():
@@ -235,6 +247,25 @@ def test_deep_think_minimum_rounds_cap_and_cancel():
     m = _FakeQwen(["[MORE]"] * 9); g = {"text": ""}
     assert deepthink.run(m, [], "hi", None, {"deep_rounds": 4}, g, cancelled=lambda: True) == "" and len(m.calls) == 0
     assert deepthink.verdict("a [MORE] b [READY]") == ("a  b", "ready") and deepthink.verdict("plain")[1] is None
+
+
+def test_deep_think_survives_a_fine_tune_that_rambles_and_deflects():
+    """What a real Ovid-tuned Qwen did: no [MORE]/[READY], 'I do not follow', then 'beyond what a real poet can tell you'."""
+    from ovid import deepthink
+    good = _FakeQwen(["[MORE]", "[READY]"])
+    tuned = _FakeQwen(["", ""], plain=good)
+    g = {"text": ""}
+    out = deepthink.run(tuned, [], "What is the deeper meaning of the Metamorphoses?", None, {"deep_rounds": 4}, g)
+    assert tuned.calls == [] and len(good.calls) == 3 and g["thinking"]["via"] == "plain Qwen" and deepthink.words(out) >= 150     # thought and wrote with the plain model
+    # without a plain model: junk rounds are skipped, not added to the plan, and two in a row stop the thinking
+    bad = _FakeQwen(["I do not follow. Say it again, slowly, as you would to a student.", "That is beyond what a real poet can tell you, friend, I think."],
+                    answers=["That is beyond what a real poet can tell you, Sam.", "Still beyond what a poet can say.", "That is beyond what a real poet can tell you."])
+    g = {"text": ""}
+    out = deepthink.run(bad, [], "What is the deeper meaning of the Metamorphoses?", None, {"deep_rounds": 4}, g)
+    assert [r["verdict"] for r in g["thinking"]["rounds"]] == ["skipped", "skipped"] and "I do not follow" not in "".join(c["user"] for c in bad.calls[2:])
+    assert deepthink.words(out) >= 150 and "beyond what a real poet" not in out and "**" in out       # the section-by-section fallback built a real answer
+    assert any(c["prefix"] == "**" for c in bad.calls) and sum("Write ONE section" in c["user"] for c in bad.calls) >= 1
+    assert deepthink.headings("Outline:\n1. The theme of change\n2. Augustus and power\n- **Exile and the poet**\n3. Legacy") == ["The theme of change", "Augustus and power", "Exile and the poet", "Legacy"]
 
 
 def test_deep_think_through_the_api(tmp_path):

@@ -53,6 +53,7 @@ async function openSettings(tab) {
       setRow('Memory', 'How many earlier exchanges Ovid remembers.', slider(0, 12, 1, s.memory, v => setSetting({ memory: v }))),
       setRow('Use the library', 'Look up poems, myths, stats and your notes.', toggle(s.library, v => setSetting({ library: v }))),
       setRow('Deep think', S.stage === 'qwen' ? 'Ovid thinks privately for a few rounds, then writes a much longer, detailed answer. Also: start a message with /deep.' : 'Needs a Qwen model (pick one from the model menu). Also: start a message with /deep.', toggle(!!s.deep_think, v => setSetting({ deep_think: v }).then(updateComposer))),
+      setRow('Plain Qwen for deep think', 'Plan and write with the plain Qwen, without the Ovid fine-tune: it follows instructions much better. Loads a second copy the first time (extra memory).', toggle(s.deep_base !== false, v => setSetting({ deep_base: v }))),
       setRow('Most thinking rounds', 'He stops sooner if his outline is already deep enough.', slider(1, 6, 1, s.deep_rounds || 4, v => setSetting({ deep_rounds: v }))),
       setRow('Timeline and map', 'Under an answer that mentions a date or place, show Ovid’s timeline and a map.', toggle(s.atlas !== false, v => setSetting({ atlas: v }))),
       setRow('Click a Latin word', ei.dictionary ? 'Click a Latin word in an answer for its dictionary entry.' : 'Needs the dictionary: Train tab, Download.', toggle(s.latin_click !== false, v => setSetting({ latin_click: v }))),

@@ -214,12 +214,12 @@ function thinkPanel(t, live) {                         // the collapsible "thoug
 function paintThink(det, t, live) {
   const rounds = (t && t.rounds) || [], n = rounds.length, active = live && t && t.active;
   det.classList.toggle('live', !!active);
-  det.querySelector('.tt').textContent = active ? `Thinking… round ${Math.max(n, 1)} of up to ${t.max}` : `Thought for ${n} round${n === 1 ? '' : 's'}`;
+  det.title = t && t.via ? 'Thinking with ' + t.via : ''; det.querySelector('.tt').textContent = active ? `Thinking… round ${Math.max(n, 1)} of up to ${t.max}` : `Thought for ${n} round${n === 1 ? '' : 's'}`;
   const body = det.querySelector('.think-body'); const keep = body.scrollTop, atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 30;
   const sig = JSON.stringify(rounds);
   if (det._sig === sig) return; det._sig = sig;
   body.replaceChildren(...rounds.map((r, k) => h('div', { class: 'think-round' },
-    h('div', { class: 'tr-h' }, h('b', {}, `Round ${k + 1}`), r.verdict ? h('span', { class: 'tr-v ' + r.verdict }, r.verdict === 'ready' ? 'Outline ready' : 'Digging deeper') : h('span', { class: 'tr-v' }, 'thinking…')),
+    h('div', { class: 'tr-h' }, h('b', {}, `Round ${k + 1}`), r.verdict ? h('span', { class: 'tr-v ' + r.verdict }, r.verdict === 'ready' ? 'Outline ready' : r.verdict === 'skipped' ? 'Unclear, skipped' : 'Digging deeper') : h('span', { class: 'tr-v' }, 'thinking…')),
     h('div', { class: 'tr-t' }, r.text || '…'))));
   if (active || atEnd) body.scrollTop = body.scrollHeight; else body.scrollTop = keep;
 }

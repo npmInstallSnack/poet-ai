@@ -111,6 +111,15 @@ class QwenChat:
     def num_params_m(self) -> float:
         return self.num_params / 1e6
 
+    def plain(self):
+        """The same Qwen with no Ovid adapter (loaded once, on first use).  Deep think plans and writes with it, because the
+        fine-tune only knows how to give short in-character replies.  `self` when there is no adapter to leave out."""
+        if self.adapter is None:
+            return self
+        if getattr(self, "_plain", None) is None:
+            self._plain = type(self)(self.base, self.device)
+        return self._plain
+
     def prompt_list(self, history: list, line: str, note: str | None, max_new: int, memory: int, extra: str = "") -> list[int]:
         from .qwen_data import messages_for, render
         recent = list(history[-memory:]) if memory else []
@@ -126,7 +135,7 @@ class QwenChat:
         import torch
         return torch.tensor([self.prompt_list(history, line, note, max_new, memory, extra)])
 
-    def complete(self, system: str, turns: list, s: dict, on_text=None, cancelled=lambda: False, max_new: int = 260, temp: float = 0.2) -> str:
+    def complete(self, system: str, turns: list, s: dict, on_text=None, cancelled=lambda: False, max_new: int = 260, temp: float = 0.2, prefix: str = "") -> str:
         """A chat with ANY system prompt (the help bot uses this); turns = [(user, assistant|None), ...], low temperature."""
         import torch
         from transformers import StoppingCriteria, StoppingCriteriaList
@@ -137,7 +146,7 @@ class QwenChat:
             msgs.append({"role": "user", "content": u})
             if a is not None:
                 msgs.append({"role": "assistant", "content": a})
-        ids = self.tok(render(self.tok, msgs, True), add_special_tokens=False, return_tensors="pt")["input_ids"].to(self.device)
+        ids = self.tok(render(self.tok, msgs, True) + prefix, add_special_tokens=False, return_tensors="pt")["input_ids"].to(self.device)
         out_ids: list[int] = []
         tok = self.tok
 
@@ -150,7 +159,7 @@ class QwenChat:
                     return
                 out_ids.extend(int(x) for x in value.reshape(-1).tolist())
                 if on_text:
-                    text = tok.decode(out_ids, skip_special_tokens=True)
+                    text = prefix + tok.decode(out_ids, skip_special_tokens=True)
                     if not text.endswith("�"):
                         on_text(text)
 
@@ -162,10 +171,11 @@ class QwenChat:
                 return torch.full((input_ids.shape[0],), bool(cancelled()), dtype=torch.bool, device=input_ids.device)
 
         with torch.no_grad():
-            self.model.generate(input_ids=ids, attention_mask=torch.ones_like(ids), max_new_tokens=max_new, do_sample=True,
-                                temperature=temp, top_p=0.9, top_k=40, eos_token_id=self.stop, pad_token_id=self.stop[0],
+            sampling = dict(do_sample=True, temperature=temp, top_p=0.9, top_k=40) if temp > 0.02 else dict(do_sample=False)
+            self.model.generate(input_ids=ids, attention_mask=torch.ones_like(ids), max_new_tokens=max_new, **sampling,
+                                eos_token_id=self.stop, pad_token_id=self.stop[0],
                                 streamer=Stream(), stopping_criteria=StoppingCriteriaList([Cancel()]))
-        return tok.decode(out_ids, skip_special_tokens=True).strip()
+        return (prefix + tok.decode(out_ids, skip_special_tokens=True)).strip()
 
     def generate(self, history: list, line: str, note: str | None, s: dict, on_text=None, cancelled=lambda: False) -> str:
         import torch

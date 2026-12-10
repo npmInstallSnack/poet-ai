@@ -499,7 +499,7 @@ class Api:
         m["stats"] = g["stats"]
         m["checks"] = g.get("checks") or []
         if g.get("thinking"):
-            m["thinking"] = {"rounds": g["thinking"]["rounds"], "max": g["thinking"]["max"]}
+            m["thinking"] = {"rounds": g["thinking"]["rounds"], "max": g["thinking"]["max"], "via": g["thinking"].get("via", "")}
         if g.get("kind") == "image":
             m["images"], m["prompt"] = g["images"], g["prompt"]
             if g["error"] or g["stopped"] or not g["images"]:

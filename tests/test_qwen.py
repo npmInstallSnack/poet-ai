@@ -68,6 +68,15 @@ def test_lora_training_saves_and_chat_loads(tiny, tmp_path, monkeypatch, capsys)
     assert isinstance(text, str) and got
     cancel = m.generate([], "Hello", None, {**s, "max_len": 50}, cancelled=lambda: True)               # stop button
     assert len(cancel) <= len(text) + 80
+    # deep think uses the same Qwen WITHOUT the Ovid adapter, loaded once; complete() can start the reply for the model
+    plain = m.plain(); assert plain is not m and plain.adapter is None and m.plain() is plain and plain.plain() is plain
+    shown = []
+    out = plain.complete("You are helpful.", [("Hi", None)], s, shown.append, max_new=6, temp=0.0, prefix="**")
+    assert out.startswith("**") and shown and all(x.startswith("**") for x in shown)
+    from ovid import deepthink
+    g = {"text": ""}
+    deepthink.run(m, [], "Were you exiled?", None, {**s, "deep_rounds": 2, "deep_tokens": 8}, g)
+    assert g["thinking"]["via"] == "plain Qwen" and g["thinking"]["rounds"] and not g["thinking"]["active"]
     # retraining keeps the old one as _prev
     QT.main(["--base", str(tiny), "--name", "t-ovid", "--steps", "2", "--batch-size", "2", "--grad-accum", "1", "--max-len", "1800",
              "--rank", "4", "--eval-every", "2", "--log-every", "1", "--device", "cpu", "--no-library"])

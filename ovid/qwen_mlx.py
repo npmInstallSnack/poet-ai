@@ -111,14 +111,15 @@ class QwenMLX(QwenChat):
         return self._run(ids, int(s["max_len"]), temp, int(s["top_k"]), float(s["top_p"]),
                          1.0 if grounded else min(float(s["repetition"]), 1.05), on_text, cancelled)
 
-    def complete(self, system: str, turns: list, s: dict, on_text=None, cancelled=lambda: False, max_new: int = 260, temp: float = 0.2) -> str:
+    def complete(self, system: str, turns: list, s: dict, on_text=None, cancelled=lambda: False, max_new: int = 260, temp: float = 0.2, prefix: str = "") -> str:
         from .qwen_data import render
         msgs = [{"role": "system", "content": system}]
         for u, a in turns:
             msgs.append({"role": "user", "content": u})
             if a is not None:
                 msgs.append({"role": "assistant", "content": a})
-        return self._run(self._ids(render(self.tok, msgs, True)), max_new, temp, 40, 0.9, 1.0, on_text, cancelled)
+        out = self._run(self._ids(render(self.tok, msgs, True) + prefix), max_new, temp, 40, 0.9, 1.0, (lambda t: on_text(prefix + t)) if (on_text and prefix) else on_text, cancelled)
+        return (prefix + out).strip()
 
     def title(self, question: str, answer: str) -> str:
         from .qwen_data import render

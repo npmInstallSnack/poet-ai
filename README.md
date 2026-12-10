@@ -135,6 +135,7 @@ Settings has tabs: **General, Personalize, Chat, Images, Voice, Data**.
 - **Image favorites and folders**: heart an image, make folders, drag pictures onto a folder chip.
 - **Zoom**: Settings > General, or Cmd/Ctrl + / - / 0.
 - **MLX for Qwen** (Apple Silicon): `pip install mlx-lm`, then Settings > Qwen engine (Auto uses MLX when installed, else PyTorch).
+- **Deep think** (Qwen only; the Deep think chip by the message box, Settings > Chat, or start a message with `/deep`): Ovid thinks privately for up to N rounds (default 4, at least 2), each time deciding whether his outline is deep enough to support a genuine, detailed, helpful answer, and then writes a much longer deep-dive (roughly 350 to 650 words, with headed sections). It is all prompting, with no extra training. His notes show in a collapsible "Thought for N rounds" panel. It is slower, since one answer is several generations.
 - **Helper** (Settings > Helper): chat about any setting or feature and ask it to change things. It writes tags like `[theme:dark]`; the app turns each into a clickable chip (toggle, slider, menu, or a jump to the setting). Uses your loaded Qwen model, or a built-in rule-based helper when none is loaded. Helper chats are not saved.
 
 ### Images (optional)

@@ -48,6 +48,10 @@ CATALOG: list[dict] = [
      "desc": "How many earlier exchanges Ovid remembers."},
     {"id": "library", "key": "library", "type": "toggle", "label": "Use the library", "icon": "book", "tab": "chat", "row": "Use the library",
      "desc": "Let Ovid look things up in the poems, myths and your notes."},
+    {"id": "deep_think", "key": "deep_think", "type": "toggle", "label": "Deep think", "icon": "brain", "tab": "chat", "row": "Deep think",
+     "desc": "Ovid thinks in private for a few rounds, then writes a much longer, more detailed answer (Qwen only)."},
+    {"id": "deep_rounds", "key": "deep_rounds", "type": "slider", "label": "Thinking rounds", "icon": "sliders", "tab": "chat", "row": "Most thinking rounds", "min": 1, "max": 6, "step": 1, "fmt": "int",
+     "desc": "The most rounds of thinking before Ovid answers. He stops sooner if his outline is already deep enough."},
     {"id": "atlas", "key": "atlas", "type": "toggle", "label": "Timeline and map", "icon": "map", "tab": "chat", "row": "Timeline and map",
      "desc": "Show a timeline and map under answers that mention a date or place."},
     {"id": "latin_click", "key": "latin_click", "type": "toggle", "label": "Click Latin words", "icon": "book", "tab": "chat", "row": "Click a Latin word",
@@ -290,6 +294,7 @@ def offline_reply(text: str, settings: dict) -> str:
         tags.append((tid, f"{max(cur - 0.1, 0.8):.2f}")); msgs.append("A bit smaller.")
     for words, tid, on_msg, off_msg in [
         (r"\btitles?\b|\bnam(?:e|ing) (?:my |the |each )?chats?\b|\bauto[- ]?nam", "auto_title", "Chats will name themselves.", "Chats will keep the first-message title."),
+        (r"\bdeep[- ]?(?:think|dive)\b|\bthink (?:deeply|harder|longer)\b", "deep_think", "Deep think is on: Ovid will plan before he answers.", "Deep think is off."),
         (r"\btimeline\b|\bmap\b|\batlas\b", "atlas", "The timeline and map will show up under answers that mention a date or place.", "No more timeline and map."),
         (r"\bread (?:answers )?aloud\b|\bauto[- ]?speak\b|\btext to speech\b", "auto_speak", "Answers will be read aloud.", "Answers won't be read aloud."),
         (r"\blibrary\b(?!.*\b(open|go|show|take)\b)", "library", "Ovid will look things up in the library.", "Ovid will answer without the library."),

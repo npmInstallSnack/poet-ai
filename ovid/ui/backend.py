@@ -24,6 +24,7 @@ from .. import tokenizer as T
 from ..model import GPT, GPTConfig, PRESETS
 from ..paths import CKPT, PROCESSED, RAW, ROOT
 from ..train import load_ckpt, pick_device
+from .. import deepthink
 from . import docs, helper, images, jobs, stt, titles
 from .store import Store
 from .tts import Speaker, clean_for_speech
@@ -260,6 +261,13 @@ class Engine:
                                    "score": round(hit.score, 1), "coverage": round(hit.coverage, 2),
                                    "matched": hit.matched, "body": hit.entry.note(), "text": hit.entry.note()}
                 grounded = bool(hit)
+                if self.stage == "qwen" and s.get("deep_think") and hasattr(model, "complete"):
+                    text = deepthink.run(model, history, line, hit.entry.note() if hit else None, s, gen, lambda: self._cancel)
+                    gen["stopped"] = self._cancel
+                    gen["text"] = text
+                    ids.extend(model.tok(text, add_special_tokens=False)["input_ids"])
+                    self._check(gen)
+                    raise _Done()
                 if self.stage == "qwen":
                     def on_text(t: str) -> None:
                         gen["text"] = t
@@ -425,6 +433,15 @@ class Api:
         if self._engine.busy or self._img.busy:
             return {"error": "Ovid is still answering."}
         s = self._store.settings()
+        m = re.match(r"^/(?:deep|think)\b\s*", text, re.I)
+        if m:                                                    # /deep <question>: deep think for this one message
+            text, s = text[m.end():].strip(), {**s, "deep_think": True}
+            if not text:
+                return {"error": "Add a question after /deep."}
+        if s.get("deep_think") and not images.parse_request(text, s["img_auto"]) and not (self._engine.stage == "qwen" and hasattr(self._engine.model, "complete")):
+            if m:
+                return {"error": "Deep think needs a Qwen model. Pick one from the model menu."}
+            s = {**s, "deep_think": False}
         want = images.parse_request(text, s["img_auto"])
         if want is not None:
             now = time.time()
@@ -481,6 +498,8 @@ class Api:
         m["note_text"] = g["note"]["text"] if g["note"] else None
         m["stats"] = g["stats"]
         m["checks"] = g.get("checks") or []
+        if g.get("thinking"):
+            m["thinking"] = {"rounds": g["thinking"]["rounds"], "max": g["thinking"]["max"]}
         if g.get("kind") == "image":
             m["images"], m["prompt"] = g["images"], g["prompt"]
             if g["error"] or g["stopped"] or not g["images"]:

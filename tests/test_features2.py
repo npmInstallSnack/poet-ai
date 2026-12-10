@@ -186,3 +186,75 @@ def test_documents_through_api_and_latin_and_defaults(tmp_path, monkeypatch):
     d = api.docs_list()[0]; assert api.docs_remove(d["id"]) and api.docs_list() == []
     w = api.latin_word("arma")
     assert set(w) >= {"word", "found", "entries"}
+
+
+# ---------------------------------------------------------------- deep think
+
+class _FakeQwen:
+    """Scripted stand-in for Qwen: plays back think-rounds, then an answer, and records every prompt it was given."""
+    class tok:
+        @staticmethod
+        def __call__(text, add_special_tokens=False):
+            return {"input_ids": list(range(len(text.split())))}
+
+    def __init__(self, verdicts):
+        self.verdicts, self.calls, self.tok = list(verdicts), [], self.tok()
+
+    def complete(self, system, turns, s, on_text=None, cancelled=lambda: False, max_new=260, temp=0.2):
+        self.calls.append({"system": system, "user": turns[-1][0], "max_new": max_new, "temp": temp})
+        if "private thinking mind" in system:
+            v = self.verdicts.pop(0)
+            text = f"- note {len(self.calls)}\n- more detail\n{v}"
+        else:
+            text = "**Short answer** Yes.\n\n**Why** Because of reasons. " * 20
+        if on_text:
+            on_text(text)
+        return text
+
+
+def test_deep_think_keeps_thinking_until_ready_and_answers_long():
+    from ovid import deepthink
+    m = _FakeQwen(["[MORE]", "[MORE]", "[READY]"]); gen = {"text": ""}
+    out = deepthink.run(m, [], "Why were you exiled?", None, {"deep_rounds": 4, "memory": 6}, gen)
+    assert [r["verdict"] for r in gen["thinking"]["rounds"]] == ["more", "more", "ready"] and gen["thinking"]["active"] is False
+    assert "[MORE]" not in gen["thinking"]["rounds"][0]["text"] and "note 1" in gen["thinking"]["rounds"][0]["text"]
+    assert len(m.calls) == 4 and "DEEP DIVE" in m.calls[-1]["system"] and m.calls[-1]["max_new"] >= 800
+    assert "note 1" in m.calls[-1]["user"] and "note 3" in m.calls[-1]["user"]      # the answer sees all the notes
+    assert "note 1" in m.calls[1]["user"] and "last round" not in m.calls[2]["user"]
+    assert out.startswith("**Short answer**") and gen["text"] == out
+
+
+def test_deep_think_minimum_rounds_cap_and_cancel():
+    from ovid import deepthink
+    m = _FakeQwen(["[READY]", "[READY]"]); g = {"text": ""}
+    deepthink.run(m, [], "hi", None, {"deep_rounds": 4}, g)
+    assert len(g["thinking"]["rounds"]) == 2                       # a first [READY] is double-checked once
+    m = _FakeQwen(["[MORE]"] * 9); g = {"text": ""}
+    deepthink.run(m, [], "hi", None, {"deep_rounds": 3}, g)
+    assert len(g["thinking"]["rounds"]) == 3 and "last round" in m.calls[2]["user"]
+    m = _FakeQwen(["[MORE]"] * 9); g = {"text": ""}
+    assert deepthink.run(m, [], "hi", None, {"deep_rounds": 4}, g, cancelled=lambda: True) == "" and len(m.calls) == 0
+    assert deepthink.verdict("a [MORE] b [READY]") == ("a  b", "ready") and deepthink.verdict("plain")[1] is None
+
+
+def test_deep_think_through_the_api(tmp_path):
+    import time
+    api = _api(tmp_path); e = api._engine
+    e.model, e.stage, e.name, e.tok = _FakeQwen(["[MORE]", "[READY]"]), "qwen", "fake-qwen", e.tok
+    e.model.tok = _FakeQwen.tok()
+    api.settings({"deep_think": True, "deep_rounds": 3, "library": False})
+    r = api.send("", "Tell me about your exile")
+    assert r.get("ok"), r
+    for _ in range(300):
+        g = api.poll()["gen"]
+        if g and g["done"]:
+            break
+        time.sleep(0.02)
+    assert g["done"] and not g["error"] and len(g["thinking"]["rounds"]) == 2
+    chat = api.chat(r["chat"]["id"]); m = chat["messages"][-1]
+    assert m["thinking"]["max"] == 3 and len(m["thinking"]["rounds"]) == 2 and m["text"].startswith("**Short answer**")
+    # /deep works for one message even with the setting off, and a non-Qwen model is refused politely
+    api.settings({"deep_think": False}); time.sleep(0.3)
+    assert api.send("", "/deep")["error"].startswith("Add a question")
+    e.stage = "sft"
+    assert "Qwen" in api.send("", "/deep why?")["error"]

@@ -126,7 +126,7 @@ class QwenChat:
         import torch
         return torch.tensor([self.prompt_list(history, line, note, max_new, memory, extra)])
 
-    def complete(self, system: str, turns: list, s: dict, on_text=None, cancelled=lambda: False, max_new: int = 260) -> str:
+    def complete(self, system: str, turns: list, s: dict, on_text=None, cancelled=lambda: False, max_new: int = 260, temp: float = 0.2) -> str:
         """A chat with ANY system prompt (the help bot uses this); turns = [(user, assistant|None), ...], low temperature."""
         import torch
         from transformers import StoppingCriteria, StoppingCriteriaList
@@ -163,7 +163,7 @@ class QwenChat:
 
         with torch.no_grad():
             self.model.generate(input_ids=ids, attention_mask=torch.ones_like(ids), max_new_tokens=max_new, do_sample=True,
-                                temperature=0.2, top_p=0.9, top_k=40, eos_token_id=self.stop, pad_token_id=self.stop[0],
+                                temperature=temp, top_p=0.9, top_k=40, eos_token_id=self.stop, pad_token_id=self.stop[0],
                                 streamer=Stream(), stopping_criteria=StoppingCriteriaList([Cancel()]))
         return tok.decode(out_ids, skip_special_tokens=True).strip()
 

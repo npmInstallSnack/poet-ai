@@ -126,30 +126,38 @@ function groupLabel(ts) {
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   if (d >= start) return 'Today'; if (d >= start - day) return 'Yesterday'; if (d >= start - 7 * day) return 'Previous 7 days'; return 'Older';
 }
-function renderChatList() {
+function renderChatList(force = false) {
   if (S.editingTitle) return;                         // don't yank the box out from under someone who is typing a new name
-  const q = S.search.toLowerCase(), box = $('#chat-list'); box.replaceChildren();
+  const q = S.search.toLowerCase(), box = $('#chat-list');
   const list = S.chats.filter(c => !(S.hidden || new Set()).has(c.id) && (!q || (c.title + ' ' + c.preview).toLowerCase().includes(q)));
-  if (!list.length) { box.append(h('div', { class: 'empty-list' }, q ? 'No chats match.' : 'Your conversations will appear here.')); return; }
-  let last = '';
   const ordered = [...list.filter(c => c.pinned), ...list.filter(c => !c.pinned)];
+  // Only touch the DOM when something the sidebar shows has really changed (the refresh timers fire often).
+  const sig = JSON.stringify([q, S.chat ? S.chat.id : '', ordered.map(c => [c.id, c.title, c.pinned ? 1 : 0, c.pinned ? '' : groupLabel(c.updated), c.images || 0])]);
+  if (!force && sig === S._chatSig) return; S._chatSig = sig;
+  const scrollTop = box.scrollTop; S.knownChats = S.knownChats || null;
+  const frag = document.createDocumentFragment();
+  if (!list.length) frag.append(h('div', { class: 'empty-list' }, q ? 'No chats match.' : 'Your conversations will appear here.'));
+  let last = '';
   for (const c of ordered) {
-    const g = c.pinned ? 'Pinned' : groupLabel(c.updated); if (g !== last) { box.append(h('div', { class: 'group-label' }, g)); last = g; }
+    const g = c.pinned ? 'Pinned' : groupLabel(c.updated); if (g !== last) { frag.append(h('div', { class: 'group-label' }, g)); last = g; }
     const t = h('span', { class: 't', title: 'Double-click to rename' }, c.title);
     if (S.typeTitle && S.typeTitle.has(c.id)) { S.typeTitle.delete(c.id); typeText(t, c.title); }
     t.addEventListener('dblclick', e => { e.stopPropagation(); renameChatInline(c, t); });
     const pin = h('button', { class: 'icon-btn sm x' + (c.pinned ? ' on' : ''), title: c.pinned ? 'Unpin' : 'Pin to top', onclick: async e => { e.stopPropagation(); await api('pin_chat', c.id, !c.pinned); await refreshChats(); } }, icon('pin'));
     const ren = h('button', { class: 'icon-btn sm x', title: 'Rename', onclick: e => { e.stopPropagation(); renameChatInline(c, t); } }, icon('pencil'));
     const del = h('button', { class: 'icon-btn sm x', title: 'Delete chat', onclick: e => { e.stopPropagation(); deleteChatUndo(c); } }, icon('trash'));
-    box.append(h('div', { class: 'chat-item' + (S.chat && S.chat.id === c.id ? ' active' : '') + (c.pinned ? ' pinned' : ''), onclick: e => { if (e.detail < 2) openChat(c.id); } }, t, pin, ren, del));
+    const isNew = S.knownChats && !S.knownChats.has(c.id);       // only a chat that has just appeared slides in
+    frag.append(h('div', { class: 'chat-item' + (isNew ? ' fresh' : '') + (S.chat && S.chat.id === c.id ? ' active' : '') + (c.pinned ? ' pinned' : ''), onclick: e => { if (e.detail < 2) openChat(c.id); } }, t, pin, ren, del));
   }
+  box.replaceChildren(frag); box.scrollTop = scrollTop;
+  S.knownChats = new Set(S.chats.map(c => c.id));
 }
 function renameChatInline(c, span) {
   const inp = h('input', { class: 'inp rename', value: c.title, maxlength: 80 });
   let done = false; S.editingTitle = true;
   const finish = async save => {
     if (done) return; done = true; S.editingTitle = false; const v = inp.value.trim();
-    if (save && v && v !== c.title) { await api('rename_chat', c.id, v); if (S.chat && S.chat.id === c.id) S.chat.title = v; await refreshChats(); paintTop(); } else renderChatList();
+    if (save && v && v !== c.title) { await api('rename_chat', c.id, v); if (S.chat && S.chat.id === c.id) S.chat.title = v; await refreshChats(); paintTop(); } else renderChatList(true);
   };
   inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); });
   inp.addEventListener('blur', () => finish(true)); inp.addEventListener('click', e => e.stopPropagation());
@@ -196,6 +204,25 @@ function thinking(m) {
   const img = m && /^\/(image|imagine|draw|img)\b/i.test((S.chat && S.chat.messages[(m.i != null ? m.i : S.pendingIdx) - 1] || {}).text || '');
   return h('span', { class: 'thinking', role: 'status' }, h('i'), h('i'), h('i'), h('em', {}, img ? 'Mixing pigments…' : S.stage === 'qwen' ? 'Thinking it over…' : 'Finding the words…'));
 }
+function thinkPanel(t, live) {                         // the collapsible "thought process" above a deep-think answer
+  const rounds = (t && t.rounds) || [], n = rounds.length;
+  const det = h('details', { class: 'think' + (live ? ' live' : '') });
+  const sum = h('summary', {}, icon('brain'), h('span', { class: 'tt' }), icon('chev'));
+  const body = h('div', { class: 'think-body' }); det.append(sum, body);
+  paintThink(det, t, live); return det;
+}
+function paintThink(det, t, live) {
+  const rounds = (t && t.rounds) || [], n = rounds.length, active = live && t && t.active;
+  det.classList.toggle('live', !!active);
+  det.querySelector('.tt').textContent = active ? `Thinking… round ${Math.max(n, 1)} of up to ${t.max}` : `Thought for ${n} round${n === 1 ? '' : 's'}`;
+  const body = det.querySelector('.think-body'); const keep = body.scrollTop, atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 30;
+  const sig = JSON.stringify(rounds);
+  if (det._sig === sig) return; det._sig = sig;
+  body.replaceChildren(...rounds.map((r, k) => h('div', { class: 'think-round' },
+    h('div', { class: 'tr-h' }, h('b', {}, `Round ${k + 1}`), r.verdict ? h('span', { class: 'tr-v ' + r.verdict }, r.verdict === 'ready' ? 'Outline ready' : 'Digging deeper') : h('span', { class: 'tr-v' }, 'thinking…')),
+    h('div', { class: 'tr-t' }, r.text || '…'))));
+  if (active || atEnd) body.scrollTop = body.scrollHeight; else body.scrollTop = keep;
+}
 function streamInto(el, text) {                       // append new words with a soft fade instead of replacing everything
   if (reduced()) { el.textContent = text; el._n = text.length; return; }
   if (el._n == null || !text.startsWith(el.textContent) || el.querySelector('.thinking')) { el.textContent = ''; el._n = 0; }
@@ -236,7 +263,9 @@ function renderMessage(m, i, last) {
   const bubble = h('div', { class: 'bubble' + (m.error ? ' error' : '') + (pending ? ' cursor' : '') }, m.error && !m.text ? m.error : m.text);
   if (pending && !m.text) bubble.replaceChildren(thinking(m));
   if (!pending && m.text && !m.error) richInto(bubble, m.text, { checks: m.checks });
-  const col = h('div', { class: 'bubble-col' }, h('div', { class: 'who' }, 'Ovid'), bubble);
+  const col = h('div', { class: 'bubble-col' }, h('div', { class: 'who' }, 'Ovid'));
+  if (m.thinking && m.thinking.rounds && m.thinking.rounds.length) col.append(thinkPanel(m.thinking, false));
+  col.append(bubble);
   if (m.note) col.append(citeCard(m.note));
   if (m.images && m.images.length) col.append(imageGrid(m));
   if (m.checks && m.checks.length) col.append(checkChips(m.checks));
@@ -304,6 +333,7 @@ function updateComposer() {
   const ci = $('#chip-image'); if (ci) ci.classList.toggle('on', S.imageMode);
   const lib = S.settings.library && isChat();
   $('#hint').textContent = S.loaded ? `${modelName(S.loaded)} · library ${lib ? 'on' : 'off'} · Enter to send, Shift+Enter for a new line` : 'No model loaded';
+  const cd = $('#chip-deep'); if (cd) { cd.classList.toggle('on', !!S.settings.deep_think); cd.classList.toggle('na', S.stage !== 'qwen'); cd.style.display = !S.loaded || S.stage === 'qwen' || S.settings.deep_think ? '' : 'none'; }
   const chip = $('#chip-library'); chip.classList.toggle('on', !!S.settings.library); chip.style.display = isChat() || !S.loaded ? '' : 'none';
 }
 function autoGrow() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(200, t.scrollHeight) + 'px'; updateComposer(); }
@@ -325,6 +355,11 @@ async function genLoop() {
     if (g && S.chat && g.chat === S.chat.id && g.i === S.pendingIdx) {
       const el = $(`.msg[data-i="${g.i}"] .bubble`);
       if (el) { if (g.text) { el.classList.remove('error'); streamInto(el, g.text); el.classList.add('cursor'); } if (stuck()) scrollDown(true); }
+      if (g.thinking && !g.done) {
+        const colEl = $(`.msg[data-i="${g.i}"] .bubble-col`); let det = colEl && colEl.querySelector('.think');
+        if (colEl && !det) { det = thinkPanel(g.thinking, true); det.open = true; colEl.querySelector('.who').after(det); }
+        else if (det) { paintThink(det, g.thinking, true); if (g.text && det.dataset.closed !== '1') { det.dataset.closed = '1'; det.open = false; } }
+      }
       if (g.kind === 'image' && !g.done) paintImgProgress(g);
       if (g.note && !$(`.msg[data-i="${g.i}"] .cite`)) $(`.msg[data-i="${g.i}"] .bubble-col .bubble`).after(citeCard(g.note));
     }
@@ -451,6 +486,7 @@ async function boot() {
   $('#btn-new').onclick = newChat; $('#btn-theme').onclick = cycleTheme; $('#btn-settings').onclick = () => openSettings();
   $('#btn-gen').onclick = () => openSettings('chat'); $('#btn-model').onclick = e => { e.stopPropagation(); openModelMenu(); };
   $('#btn-collapse').onclick = () => $('#app').classList.add('collapsed'); $('#btn-expand').onclick = () => $('#app').classList.remove('collapsed');
+  $('#chip-deep').onclick = () => { if (S.stage !== 'qwen' && !S.settings.deep_think) return toast('Deep think needs a Qwen model. Pick one from the model menu.', 'bad'); setSetting({ deep_think: !S.settings.deep_think }).then(updateComposer); toast(S.settings.deep_think ? 'Deep think off' : 'Deep think on: Ovid will plan, then write a long answer'); };
   $('#chip-library').onclick = () => setSetting({ library: !S.settings.library });
   $('#btn-autospeak').onclick = () => { setSetting({ auto_speak: !S.settings.auto_speak }); toast(S.settings.auto_speak ? 'Answers will be read aloud' : 'Auto-read off'); };
   $('#btn-export').onclick = async () => { if (!S.chat) return toast('Nothing to export yet', 'bad'); const r = await api('export_chat', S.chat.id); toast(r.error || 'Saved to ' + r.path); };

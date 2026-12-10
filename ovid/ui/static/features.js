@@ -52,6 +52,8 @@ async function openSettings(tab) {
       setRow('Maximum answer length', 'In tokens (about 4 characters each).', slider(40, 500, 10, s.max_len, v => setSetting({ max_len: v }))),
       setRow('Memory', 'How many earlier exchanges Ovid remembers.', slider(0, 12, 1, s.memory, v => setSetting({ memory: v }))),
       setRow('Use the library', 'Look up poems, myths, stats and your notes.', toggle(s.library, v => setSetting({ library: v }))),
+      setRow('Deep think', S.stage === 'qwen' ? 'Ovid thinks privately for a few rounds, then writes a much longer, detailed answer. Also: start a message with /deep.' : 'Needs a Qwen model (pick one from the model menu). Also: start a message with /deep.', toggle(!!s.deep_think, v => setSetting({ deep_think: v }).then(updateComposer))),
+      setRow('Most thinking rounds', 'He stops sooner if his outline is already deep enough.', slider(1, 6, 1, s.deep_rounds || 4, v => setSetting({ deep_rounds: v }))),
       setRow('Timeline and map', 'Under an answer that mentions a date or place, show Ovid’s timeline and a map.', toggle(s.atlas !== false, v => setSetting({ atlas: v }))),
       setRow('Click a Latin word', ei.dictionary ? 'Click a Latin word in an answer for its dictionary entry.' : 'Needs the dictionary: Train tab, Download.', toggle(s.latin_click !== false, v => setSetting({ latin_click: v }))),
       setRow('Scansion lab', 'Mark the long and short syllables of any Latin line (or type /scan).', h('button', { class: 'btn', onclick: () => openScanLab() }, icon('wave'), 'Open'))],

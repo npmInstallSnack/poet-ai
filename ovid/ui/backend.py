@@ -403,12 +403,24 @@ class Api:
             n += self._store.delete_chat(c["id"])
         return n
 
-    def send(self, cid: str, text: str) -> dict:
+    @staticmethod
+    def _quote(q) -> str:
+        """The passage the user selected from an earlier answer: one tidy line, never long, no double quotes inside."""
+        q = re.sub(r"\s+", " ", str(q or "")).strip().replace('"', "'").replace("\u201c", "'").replace("\u201d", "'")
+        return (q[:600].rsplit(" ", 1)[0] + "…") if len(q) > 600 else q
+
+    @staticmethod
+    def _said(m: dict) -> str:
+        """What the model reads for a user message: the quoted passage first (hidden from the user), then what they typed."""
+        q = m.get("quote") or ""
+        return f'You said "{q}". {m["text"]}' if q else m["text"]
+
+    def send(self, cid: str, text: str, quote: str = "") -> dict:
         text = (text or "").strip()
         if not text:
             return {"error": "empty"}
         chat = self._store.get_chat(cid) or self._store.new_chat(self._engine.name)
-        return self._ask(chat, chat["messages"], text)
+        return self._ask(chat, chat["messages"], text, self._quote(quote))
 
     def edit(self, cid: str, index: int, text: str) -> dict:
         """Replace the user's message number `index` and everything after it, then answer again."""
@@ -416,7 +428,7 @@ class Api:
         text = (text or "").strip()
         if not chat or not text or not (0 <= index < len(chat["messages"])) or chat["messages"][index]["role"] != "user":
             return {"error": "cannot edit that message"}
-        return self._ask(chat, chat["messages"][:index], text)
+        return self._ask(chat, chat["messages"][:index], text, chat["messages"][index].get("quote", ""))
 
     def regenerate(self, cid: str) -> dict:
         chat = self._store.get_chat(cid)
@@ -427,9 +439,9 @@ class Api:
             msgs = msgs[:-1]
         if not msgs:
             return {"error": "nothing to regenerate"}
-        return self._ask(chat, msgs[:-1], msgs[-1]["text"])
+        return self._ask(chat, msgs[:-1], msgs[-1]["text"], msgs[-1].get("quote", ""))
 
-    def _ask(self, chat: dict, before: list, text: str) -> dict:
+    def _ask(self, chat: dict, before: list, text: str, quote: str = "") -> dict:
         if self._engine.busy or self._img.busy:
             return {"error": "Ovid is still answering."}
         s = self._store.settings()
@@ -445,7 +457,7 @@ class Api:
         want = images.parse_request(text, s["img_auto"])
         if want is not None:
             now = time.time()
-            msgs = list(before) + [{"role": "user", "text": text, "ts": now},
+            msgs = list(before) + [{"role": "user", "text": text, "ts": now, **({"quote": quote} if quote else {})},
                                    {"role": "assistant", "text": "", "ts": now, "pending": True}]
             r = self._img.start(chat["id"], len(msgs) - 1, want, s, self._engine.device or pick_device(s["device"]))
             if r.get("error"):
@@ -458,12 +470,12 @@ class Api:
         history = []
         for u, a in zip(before[0::2], before[1::2]):
             if u["role"] == "user" and a["role"] == "assistant" and a.get("text") and not a.get("images"):
-                history.append((u["text"], a["text"], a.get("note_text")))
+                history.append((self._said(u), a["text"], a.get("note_text")))
         now = time.time()
-        msgs = list(before) + [{"role": "user", "text": text, "ts": now},
+        msgs = list(before) + [{"role": "user", "text": text, "ts": now, **({"quote": quote} if quote else {})},
                                {"role": "assistant", "text": "", "ts": now, "pending": True}]
         chat["messages"], chat["model"] = msgs, self._engine.name
-        r = self._engine.start(chat["id"], len(msgs) - 1, history, text, s)
+        r = self._engine.start(chat["id"], len(msgs) - 1, history, self._said(msgs[-2]), s)
         if r.get("error"):
             return r
         self._store.save_chat(chat)

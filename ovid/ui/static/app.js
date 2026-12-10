@@ -255,7 +255,7 @@ function actionBtn(name, title, fn, cls = '') {
 }
 function renderMessage(m, i, last) {
   if (m.role === 'user') {
-    const col = h('div', { class: 'bubble-col' }, h('div', { class: 'bubble' }, m.text),
+    const col = h('div', { class: 'bubble-col' }, m.quote ? h('div', { class: 'sent-quote', title: m.quote }, icon('quote'), h('span', {}, m.quote)) : null, h('div', { class: 'bubble' }, m.text),
       h('div', { class: 'actions' }, actionBtn('copy', 'Copy', () => copyText(m.text)), actionBtn('pencil', 'Edit and resend', () => editMessage(i, m))));
     return h('div', { class: 'msg user', 'data-i': i }, col);
   }
@@ -342,8 +342,8 @@ async function send(text) {
   if (/^\/scan\b/i.test(text)) { $('#input').value = ''; autoGrow(); openScanLab(text.replace(/^\/scan\s*/i, '')); return; }
   if (S.imageMode && !text.startsWith('/')) text = '/image ' + text;
   if (!S.loaded && !/^\s*\/(image|imagine|draw|img)\b/i.test(text)) { toast('Pick a model first', 'bad'); openModelMenu(); return; }
-  $('#input').value = ''; autoGrow();
-  const r = await api('send', S.chat ? S.chat.id : '', text);
+  const quote = S.quote || ''; $('#input').value = ''; autoGrow(); clearQuote();
+  const r = await api('send', S.chat ? S.chat.id : '', text, quote);
   if (r.error) { toast(r.error, 'bad'); return; }
   S.chat = r.chat; beginGen(); await refreshChats(); paintTop();
 }

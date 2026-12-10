@@ -122,7 +122,8 @@ def atlas(text: str) -> dict:
                        "x": round(_x(p[3]), 1), "y": round(_y(p[2]), 1)})
     mentioned_places = [p for p in places if p["mentioned"]]
     return {"has": bool(dates or place_ids), "dates": dates, "places": mentioned_places, "events": all_events, "all_places": places,
-            "map": {"w": MAP_W, "h": MAP_H, "land": [_poly(p) for p in LAND]}}
+            "map": {"w": MAP_W, "h": MAP_H, "land": [_poly(p) for p in LAND], "labels": _labels(), "rivers": [_line(r) for r in RIVERS],
+                    "ridges": [[round(_x(lo), 1), round(_y(la), 1)] for lo, la in RIDGES], "grid": _grid()}}
 
 
 # ---- a small hand-made map of Ovid's world (equirectangular, lon -10..45, lat 28..51)
@@ -168,3 +169,39 @@ CYPRUS = [(32.3, 35.0), (33.5, 35.4), (34.6, 35.7), (34.0, 35.0), (33.0, 34.6)]
 EUBOEA = [(23.2, 38.5), (24.0, 38.7), (24.5, 38.0), (24.0, 38.0)]
 RHODES = [(27.7, 36.4), (28.2, 36.4), (28.1, 35.9), (27.8, 35.9)]
 LAND = [EUROPE, ANATOLIA, AFRICA, SICILY, SARDINIA, CORSICA, CRETE, CYPRUS, EUBOEA, RHODES]
+
+
+# ---- the details that make it look like a map: names of seas and lands, rivers, mountain ranges, a graticule
+# (text, lon, lat, size, rotation in degrees, kind)   sea names are spaced capitals in italics, lands upright
+LABELS = [
+    ("MARE INTERNUM", 17.6, 34.2, 15, 0, "sea"), ("PONTUS EUXINUS", 34.6, 43.5, 13, 0, "sea"), ("MARE ADRIATICUM", 15.6, 42.9, 9.5, 38, "sea"),
+    ("MARE AEGAEUM", 25.0, 38.9, 9.5, 0, "sea"), ("MARE TYRRHENUM", 11.8, 39.5, 10.5, 0, "sea"), ("OCEANUS", -8.2, 44.6, 10, -90, "sea"),
+    ("ITALIA", 12.7, 43.3, 12, 40, "land"), ("HISPANIA", -3.6, 40.0, 14, 0, "land"), ("GALLIA", 2.4, 46.6, 14, 0, "land"), ("GERMANIA", 11.0, 50.0, 12, 0, "land"),
+    ("DACIA", 24.0, 46.4, 11, 0, "land"), ("THRACIA", 25.8, 42.1, 9.5, 0, "land"), ("MACEDONIA", 21.8, 41.0, 8.5, 0, "land"), ("GRAECIA", 22.0, 38.9, 9.5, -62, "land"),
+    ("ASIA", 33.0, 38.9, 14, 0, "land"), ("AEGYPTUS", 27.0, 29.6, 11, 0, "land"), ("AFRICA", 4.0, 31.6, 14, 0, "land"), ("NUMIDIA", 5.2, 34.7, 8.5, 0, "land"),
+]
+RIVERS = [
+    [(8.5, 48.0), (11.0, 48.6), (14.0, 48.3), (17.0, 48.1), (19.0, 47.6), (19.1, 46.0), (20.3, 45.0), (22.5, 44.6), (25.0, 43.9), (27.0, 44.1), (28.2, 45.3), (29.0, 45.2)],   # Danube / Ister
+    [(12.1, 43.3), (12.4, 42.3), (12.3, 41.75)], [(7.1, 44.8), (9.0, 45.1), (11.0, 44.95), (12.3, 44.95)], [(5.8, 46.3), (4.8, 45.2), (4.7, 44.1), (4.6, 43.4)],
+    [(31.1, 28.2), (31.3, 30.0), (31.0, 31.0)], [(7.6, 47.6), (8.3, 49.5), (6.9, 51.0)], [(-3.2, 40.3), (-6.4, 39.6), (-8.7, 38.9)], [(-1.5, 41.7), (0.2, 41.0), (0.8, 40.7)],
+]
+RIDGES = [(6.4, 45.1), (7.6, 45.8), (9.0, 46.2), (10.4, 46.4), (11.8, 46.6), (13.2, 46.5), (14.6, 46.3), (10.4, 44.2), (11.6, 43.5), (12.7, 42.9), (13.5, 42.2), (14.5, 41.6),
+          (15.5, 40.7), (-1.6, 42.8), (-0.2, 42.7), (1.2, 42.6), (2.2, 42.4), (16.8, 44.2), (17.9, 43.4), (19.0, 42.5), (20.2, 41.7), (30.0, 37.4), (32.0, 37.1), (34.0, 37.4),
+          (23.0, 48.0), (24.6, 47.6), (26.2, 46.8), (-5.2, 33.0), (-3.0, 33.6), (-0.8, 34.4), (1.5, 35.0), (22.6, 40.3), (21.4, 39.6)]
+
+
+def _line(pts) -> str:
+    return "M" + "L".join(f"{_x(lo):.1f},{_y(la):.1f}" for lo, la in pts)
+
+
+def _labels() -> list[dict]:
+    return [{"text": t, "x": round(_x(lo), 1), "y": round(_y(la), 1), "size": sz, "rot": rot, "kind": k} for t, lo, la, sz, rot, k in LABELS]
+
+
+def _grid() -> list[dict]:
+    out = []
+    for lon in range(-10, 46, 5):
+        out.append({"d": f"M{_x(lon):.1f},0V{MAP_H}", "label": f"{abs(lon)}\u00b0{'W' if lon < 0 else 'E' if lon else ''}", "x": round(_x(lon), 1), "y": 12})
+    for lat in range(30, 51, 5):
+        out.append({"d": f"M0,{_y(lat):.1f}H{MAP_W}", "label": f"{lat}\u00b0N", "x": 6, "y": round(_y(lat) - 4, 1)})
+    return out

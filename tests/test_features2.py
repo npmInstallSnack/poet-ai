@@ -358,3 +358,40 @@ def test_helper_rejects_off_topic_answers():
     assert helper.reconcile("You can rename a chat by double-clicking its name in the sidebar.", "how do I rename a chat?", S).startswith("You can rename")
     assert "pressed" not in helper.reconcile("I don't understand. Say it slowly, as if explaining it to a child.", "what is a quokka", S)
     assert "hexameter" not in helper.reconcile("Done! All set.", "make the hexameter louder", S)
+
+
+# ---------------------------------------------------------------- quoting text from an answer
+
+def test_quote_is_cleaned_and_prefixed_invisibly():
+    from ovid.ui.backend import Api
+    assert Api._quote('  He said\n "hi"   there ') == "He said 'hi' there"
+    assert Api._quote(None) == ""
+    long = Api._quote("word " * 400)
+    assert len(long) <= 602 and long.endswith("…")
+    assert Api._said({"text": "why?", "quote": "I was born"}) == 'You said "I was born". why?'
+    assert Api._said({"text": "why?"}) == "why?"
+
+
+def test_quote_reaches_the_model_but_the_chat_keeps_the_plain_text(tmp_path, monkeypatch):
+    api = _api(tmp_path); seen = []
+    monkeypatch.setattr(api._engine, "start", lambda cid, idx, history, text, s: seen.append((history, text)) or {"gid": "g"})
+    r = api.send("", "What did you mean?", 'I was born "at Sulmo"')
+    assert r["ok"], r
+    user = r["chat"]["messages"][0]
+    assert user["text"] == "What did you mean?" and user["quote"] == "I was born 'at Sulmo'"
+    assert seen[-1][1] == "You said \"I was born 'at Sulmo'\". What did you mean?"
+    assert r["chat"]["title"] and "You said" not in r["chat"]["title"]
+    # later turns replay the quote too, and an edit keeps it
+    cid = r["chat"]["id"]; chat = api.chat(cid)
+    chat["messages"][1].update(text="At Sulmo.", pending=False); api._store.save_chat(chat)
+    api.send(cid, "And then?")
+    assert seen[-1][0][0][0] == "You said \"I was born 'at Sulmo'\". What did you mean?" and seen[-1][1] == "And then?"
+    api._engine.gen = None
+    chat = api.chat(cid); chat["messages"][-1].update(text="Rome.", pending=False); api._store.save_chat(chat)
+    api.edit(cid, 0, "What did you mean exactly?")
+    assert seen[-1][1].startswith('You said "I was born') and seen[-1][1].endswith("What did you mean exactly?")
+
+
+def test_atlas_map_has_the_new_drawing_data():
+    m = atlas.atlas("Born 43 BC at Sulmo")["map"]
+    assert len(m["labels"]) >= 10 and m["rivers"] and m["ridges"] and m["grid"] and m["land"]

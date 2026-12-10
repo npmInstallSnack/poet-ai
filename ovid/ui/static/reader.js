@@ -3,6 +3,10 @@
 'use strict';
 
 Object.assign(ICONS, {
+  target: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
+  quote: '<path d="M7 7h4v5c0 3-1.500 4.500-4 5M15 7h4v5c0 3-1.500 4.500-4 5"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
   brain: '<path d="M9.500 4A3.500 3.500 0 0 0 6 7.500a3.500 3.500 0 0 0-2 5.800A3.500 3.500 0 0 0 7.500 19 2.500 2.500 0 0 0 12 17.500V6A2.500 2.500 0 0 0 9.500 4z"/><path d="M14.500 4A3.500 3.500 0 0 1 18 7.500a3.500 3.500 0 0 1 2 5.800A3.500 3.500 0 0 1 16.500 19 2.500 2.500 0 0 1 12 17.500"/>',
   chev: '<path d="m6 9 6 6 6-6"/>',
   mic: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
@@ -40,7 +44,7 @@ function latinWords(text) {                 // a run of Latin: every word is a b
   const box = h('span', { class: 'lat' });
   for (const part of text.split(/([A-Za-zÀ-ÿĀ-ſ]+)/)) {
     if (!part) continue;
-    if (/^[A-Za-zÀ-ÿĀ-ſ]+$/.test(part)) box.append(h('span', { class: 'lw', role: 'button', tabindex: 0, onclick: e => showLatin(e.currentTarget, part), onkeydown: e => { if (e.key === 'Enter') showLatin(e.currentTarget, part); } }, part));
+    if (/^[A-Za-zÀ-ÿĀ-ſ]+$/.test(part)) box.append(h('span', { class: 'lw', role: 'button', tabindex: 0, onclick: e => { if (String(window.getSelection()).trim()) return; showLatin(e.currentTarget, part); }, onkeydown: e => { if (e.key === 'Enter') showLatin(e.currentTarget, part); } }, part));
     else box.append(part);
   }
   return box;
@@ -149,62 +153,155 @@ async function fillAtlas(slot, text) {
   const a = await getAtlas(text); if (!a || !a.has || !slot.isConnected) return;
   slot.replaceChildren(atlasCard(a)); slot.classList.add('on');
 }
-function atlasCard(a) {
-  const nD = a.dates.length, nP = a.places.length;
-  const card = h('div', { class: 'atlas open' });
-  const head = h('button', { class: 'atlas-head', onclick: () => { card.classList.toggle('open'); } }, icon('map'), h('b', {}, 'Timeline and map'),
-    h('span', { class: 'atlas-sum' }, [nD ? `${nD} date${nD > 1 ? 's' : ''}` : '', nP ? `${nP} place${nP > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')), h('span', { class: 'chev' }, icon('chevron')));
-  const mentioned = h('div', { class: 'atlas-ment' });
-  for (const d of a.dates) mentioned.append(h('div', { class: 'am date', onmouseenter: () => lit(d.event ? 'e:' + d.event : 'e:y' + d.year, true), onmouseleave: () => lit(null) }, icon('cal'), h('div', {}, h('b', {}, d.label), h('span', {}, d.caption))));
-  for (const p of a.places) mentioned.append(h('div', { class: 'am place', onmouseenter: () => lit('p:' + p.id, true), onmouseleave: () => lit(null) }, icon('flag'), h('div', {}, h('b', {}, p.name), h('span', {}, p.caption))));
-  // ---- map
-  const focus = a.places.length ? a.places : [];
-  const W = a.map.w, H = a.map.h; let vb = [0, 0, W, H];
-  if (focus.length) {
-    const xs = focus.map(p => p.x), ys = focus.map(p => p.y); const pad = 120;
-    let x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad * .8, y1 = Math.max(...ys) + pad * .8;
-    let w = Math.max(x1 - x0, 300), hh = w * H / W; if (y1 - y0 > hh) { hh = y1 - y0; w = hh * W / H; }
-    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2; x0 = clamp(cx - w / 2, 0, W - w); y0 = clamp(cy - hh / 2, 0, H - hh); vb = [x0, y0, Math.min(w, W), Math.min(hh, H)];
+let ATLAS_N = 0;
+const KIND_NAME = { life: 'Life', work: 'Works', world: 'World', mentioned: 'Date', place: 'Place' };
+function smoothPath(pts) {                           // a gentle curve through the route's stops (Catmull-Rom as cubic Beziers)
+  if (pts.length < 2) return '';
+  let d = `M${pts[0].x},${pts[0].y}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
+    d += `C${p1.x + (p2.x - p0.x) / 6},${p1.y + (p2.y - p0.y) / 6} ${p2.x - (p3.x - p1.x) / 6},${p2.y - (p3.y - p1.y) / 6} ${p2.x},${p2.y}`;
   }
-  const svg = sv('svg', { class: 'atlas-map', viewBox: vb.join(' '), role: 'img', 'aria-label': 'Map of the Mediterranean with the places mentioned' },
-    sv('rect', { x: 0, y: 0, width: W, height: H, class: 'sea' }), ...a.map.land.map(d => sv('path', { d, class: 'land' })));
-  const byId = Object.fromEntries(a.all_places.map(p => [p.id, p]));
-  if (a.places.some(p => p.id === 'tomis') || a.events.some(e => e.mentioned && e.id === 'exile')) {
-    const route = ['rome', 'brundisium', 'corinth', 'samothrace', 'tomis'].map(i => byId[i]).filter(Boolean);
-    svg.append(sv('polyline', { class: 'route', points: route.map(p => `${p.x},${p.y}`).join(' ') }));
+  return d;
+}
+function tlPositions(evs) {                          // chronological and roughly to scale, but never closer than a fingertip
+  const n = evs.length; if (n < 2) return evs.map(() => 0.5);
+  const y0 = evs[0].year, y1 = evs[n - 1].year, span = Math.max(y1 - y0, 1);
+  const gap = Math.min(0.045, 0.94 / (n - 1)); const pos = evs.map(e => (e.year - y0) / span);
+  for (let i = 1; i < n; i++) pos[i] = Math.max(pos[i], pos[i - 1] + gap);
+  const lo = pos[0], hi = pos[n - 1]; return pos.map(p => 0.03 + 0.94 * (p - lo) / Math.max(hi - lo, 1e-6));
+}
+function atlasCard(a) {
+  const uid = ++ATLAS_N, W = a.map.w, H = a.map.h, evs = a.events, byP = Object.fromEntries(a.all_places.map(p => [p.id, p]));
+  const card = h('div', { class: 'atlas open' });
+  const nD = a.dates.length, nP = a.places.length;
+  const head = h('button', { class: 'atlas-head', onclick: () => card.classList.toggle('open') }, icon('map'), h('b', {}, 'Timeline and map'),
+    h('span', { class: 'atlas-sum' }, [nD ? `${nD} date${nD > 1 ? 's' : ''}` : '', nP ? `${nP} place${nP > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')), h('span', { class: 'chev' }, icon('chevron')));
+
+  // ---------------------------------------------------------------- the map
+  const defs = sv('defs', {},
+    sv('linearGradient', { id: `sea${uid}`, x1: 0, y1: 0, x2: 0, y2: 1 }, sv('stop', { offset: '0%', class: 'sea-a' }), sv('stop', { offset: '100%', class: 'sea-b' })),
+    sv('pattern', { id: `tex${uid}`, width: 6, height: 6, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(35)' }, sv('rect', { width: 6, height: 6, class: 'tex-bg' }), sv('line', { x1: 0, y1: 0, x2: 0, y2: 6, class: 'tex-ln' })),
+    sv('filter', { id: `sh${uid}`, x: '-5%', y: '-5%', width: '110%', height: '115%' }, sv('feDropShadow', { dx: 0, dy: 2.2, stdDeviation: 3, 'flood-opacity': 0.22 })),
+    sv('marker', { id: `ar${uid}`, viewBox: '0 0 10 10', refX: 6.5, refY: 5, markerWidth: 5, markerHeight: 5, orient: 'auto-start-reverse' }, sv('path', { d: 'M1,1 L9,5 L1,9 z', class: 'arrow' })));
+  const scaled = [];                                // things drawn at screen size: {el, x, y, rot}
+  const place = (el, x, y, rot = 0) => { scaled.push({ el, x, y, rot }); return el; };
+  const svg = sv('svg', { class: 'at-svg', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'xMidYMid meet', role: 'img', 'aria-label': 'Map of the Mediterranean with the places mentioned' }, defs,
+    sv('rect', { x: -400, y: -400, width: W + 800, height: H + 800, fill: `url(#sea${uid})` }),
+    sv('g', { class: 'grid' }, ...a.map.grid.map(g => sv('path', { d: g.d, class: 'gl' }))),
+    sv('g', { class: 'shore' }, ...a.map.land.map(d => sv('path', { d }))),
+    sv('g', { class: 'landg', filter: `url(#sh${uid})` }, ...a.map.land.map(d => sv('path', { d, class: 'land' })), ...a.map.land.map(d => sv('path', { d, fill: `url(#tex${uid})`, class: 'landtex' }))),
+    sv('g', { class: 'rivers' }, ...a.map.rivers.map(d => sv('path', { d, class: 'river' }))));
+  const ridgeG = sv('g', { class: 'ridges' }); for (const [x, y] of a.map.ridges) ridgeG.append(place(sv('path', { d: 'M-5,3.5 L0,-4.5 L5,3.5 M-1.6,-0.6 L1.8,3.5', class: 'ridge' }), x, y)); svg.append(ridgeG);
+  const lblG = sv('g', { class: 'regions' }); for (const l of a.map.labels) lblG.append(place(sv('text', { class: 'rl ' + l.kind, 'font-size': l.size, 'text-anchor': 'middle' }, l.text), l.x, l.y, l.rot)); svg.append(lblG);
+  const routeStops = ['rome', 'brundisium', 'corinth', 'samothrace', 'tomis'].map(i => byP[i]).filter(Boolean);
+  const route = sv('path', { class: 'route', d: smoothPath(routeStops), 'marker-end': `url(#ar${uid})` }); svg.append(route);
+  const pins = {};
+  for (const p of [...a.all_places].sort((x, y) => x.mentioned - y.mentioned)) {         // the places the answer talks about are drawn on top
+    const g = sv('g', { class: 'pin' + (p.mentioned ? ' on' : ''), tabindex: 0, role: 'button', 'aria-label': p.name },
+      sv('circle', { class: 'halo', r: 15 }), sv('circle', { class: 'hit', r: p.mentioned ? 11 : 8 }), sv('circle', { class: 'dot', r: p.mentioned ? 6.5 : 4.2 }), sv('text', { class: 'lbl', x: 10, y: 4.2 }, p.name));
+    g.addEventListener('click', () => select({ t: 'p', id: p.id })); g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select({ t: 'p', id: p.id }); } });
+    const crowd = a.all_places.some(o => o !== p && o.mentioned && p.mentioned && o.x > p.x && o.x - p.x < 70 && Math.abs(o.y - p.y) < 16);
+    if (crowd) { const t = g.querySelector('.lbl'); t.setAttribute('x', -10); t.setAttribute('text-anchor', 'end'); }
+    pins[p.id] = g; svg.append(place(g, p.x, p.y));
   }
   const tip = h('div', { class: 'atlas-tip' });
-  const mapWrap = h('div', { class: 'atlas-mapwrap' }, svg, tip);
-  const scale = vb[2] / 880;
-  for (const p of a.all_places) {
-    const on = p.mentioned, g = sv('g', { class: 'pin' + (on ? ' on' : ''), 'data-k': 'p:' + p.id, tabindex: 0 },
-      sv('circle', { class: 'halo', cx: p.x, cy: p.y, r: 11 * scale }), sv('circle', { class: 'dot', cx: p.x, cy: p.y, r: (on ? 5.5 : 3.4) * scale }),
-      (on || vb[2] < 500) ? sv('text', { class: 'lbl', x: p.x + 9 * scale, y: p.y + 4 * scale, 'font-size': 12.5 * scale }, p.name) : null);
-    const show = () => { tip.innerHTML = ''; tip.append(h('b', {}, p.name), h('span', {}, p.caption)); tip.classList.add('on'); const r = svg.getBoundingClientRect(), k = r.width / vb[2];
-      tip.style.left = clamp((p.x - vb[0]) * k, 70, r.width - 70) + 'px'; tip.style.top = ((p.y - vb[1]) * k - 14) + 'px'; };
-    g.addEventListener('mouseenter', () => { show(); lit('p:' + p.id); }); g.addEventListener('mouseleave', () => { tip.classList.remove('on'); lit(null); }); g.addEventListener('focus', show); g.addEventListener('blur', () => tip.classList.remove('on'));
-    svg.append(g);
+  const mapBox = h('div', { class: 'at-map' }, svg, tip,
+    h('div', { class: 'at-zoom' }, h('button', { title: 'Zoom in', 'aria-label': 'Zoom in', onclick: () => zoomBy(0.62) }, '+'), h('button', { title: 'Zoom out', 'aria-label': 'Zoom out', onclick: () => zoomBy(1.6) }, '−'),
+      h('button', { title: 'Fit the places in this answer', 'aria-label': 'Fit the places', onclick: () => fit(focusSet(), true) }, icon('target')), h('button', { title: 'Whole map', 'aria-label': 'Whole map', onclick: () => animateVB([0, 0, W, H]) }, icon('globe'))),
+    h('div', { class: 'at-legend' }, h('span', {}, h('i', { class: 'lg on' }), 'in this answer'), h('span', {}, h('i', { class: 'lg' }), 'other places'), h('span', {}, h('i', { class: 'lg rt' }), 'road to exile')),
+    h('div', { class: 'at-compass', 'aria-hidden': 'true' }, sv('svg', { viewBox: '-20 -20 40 40' }, sv('circle', { r: 17, class: 'cc' }), sv('path', { d: 'M0,-15 L4,0 L0,15 L-4,0 Z', class: 'cn' }), sv('path', { d: 'M0,-15 L4,0 L-4,0 Z', class: 'cn2' }), sv('text', { y: -21, 'text-anchor': 'middle', 'font-size': 9, class: 'cl' }, 'N'))));
+  let vb = [0, 0, W, H], raf = 0;
+  const pxk = () => vb[2] / Math.max(svg.clientWidth || 560, 200);
+  function applyScale() { const k = pxk(); for (const s of scaled) s.el.setAttribute('transform', `translate(${s.x} ${s.y})${s.rot ? ` rotate(${s.rot})` : ''} scale(${k})`); route.style.strokeWidth = (2.4 * k).toFixed(2); route.style.strokeDasharray = `${(7 * k).toFixed(1)} ${(6 * k).toFixed(1)}`; svg.style.setProperty('--k', k.toFixed(3)); }
+  function setVB(v) { vb = v; svg.setAttribute('viewBox', v.map(n => +n.toFixed(2)).join(' ')); applyScale(); }
+  function animateVB(to, ms = 480) {
+    cancelAnimationFrame(raf); const from = vb.slice(); if (reduced()) return setVB(to); const t0 = performance.now();
+    const step = t => { const u = Math.min((t - t0) / ms, 1), e = 1 - Math.pow(1 - u, 3); setVB(from.map((f, i) => f + (to[i] - f) * e)); if (u < 1) raf = requestAnimationFrame(step); }; raf = requestAnimationFrame(step);
   }
-  const whole = h('button', { class: 'btn tiny', onclick: () => { const full = vb.join(' ') === `0 0 ${W} ${H}`; svg.setAttribute('viewBox', full ? vb0 : `0 0 ${W} ${H}`); whole.textContent = full ? 'Show whole map' : 'Zoom to places'; } }, 'Show whole map');
-  const vb0 = vb.join(' '); mapWrap.append(whole); if (!focus.length) whole.remove();
-  // ---- timeline
-  const tl = h('div', { class: 'atlas-tl' });
-  for (const e of a.events) {
-    const it = h('div', { class: 'tl-item ' + e.kind + (e.mentioned ? ' on' : ''), 'data-k': 'e:' + e.id, onmouseenter: () => lit('e:' + e.id, true, e.place), onmouseleave: () => lit(null), onclick: () => it.classList.toggle('open') },
-      h('span', { class: 'tl-dot' }), h('div', { class: 'tl-body' }, h('div', { class: 'tl-top' }, h('span', { class: 'tl-year' }, e.label), h('b', {}, e.title), e.mentioned ? h('span', { class: 'badge accent' }, 'in this answer') : null), h('div', { class: 'tl-cap' }, e.caption)));
-    tl.append(it);
+  function boxFor(points, pad = 95) {
+    if (!points.length) return [0, 0, W, H];
+    const xs = points.map(p => p.x), ys = points.map(p => p.y);
+    let x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad * 0.7, y1 = Math.max(...ys) + pad * 0.7;
+    let w = Math.max(x1 - x0, W / 3.2), hh = w * H / W; if (y1 - y0 > hh) { hh = y1 - y0; w = hh * W / H; }
+    w = Math.min(w, W); hh = w * H / W; const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    return [clamp(cx - w / 2, 0, W - w), clamp(cy - hh / 2, 0, H - hh), w, hh];
   }
-  function lit(key, on, place) {
-    $$('.lit', card).forEach(x => x.classList.remove('lit'));
-    if (!key) return;
-    $$(`[data-k="${key}"]`, card).forEach(x => x.classList.add('lit'));
-    if (place) $$(`[data-k="p:${place}"]`, card).forEach(x => x.classList.add('lit'));
-    if (key.startsWith('e:')) { const ev = a.events.find(e => 'e:' + e.id === key); if (ev && ev.place) $$(`[data-k="p:${ev.place}"]`, card).forEach(x => x.classList.add('lit')); }
+  const fit = (points, animate) => animate ? animateVB(boxFor(points)) : setVB(boxFor(points));
+  function zoomBy(f) { const w = clamp(vb[2] * f, W / 6, W), hh = w * H / W, cx = vb[0] + vb[2] / 2, cy = vb[1] + vb[3] / 2; animateVB([clamp(cx - w / 2, 0, W - w), clamp(cy - hh / 2, 0, H - hh), w, hh], 320); }
+  const focusSet = () => { const ids = new Set(a.places.map(p => p.id)); a.events.filter(e => e.mentioned && e.place).forEach(e => ids.add(e.place)); return [...ids].map(i => byP[i]).filter(Boolean); };
+  const inView = p => p.x > vb[0] + 30 && p.x < vb[0] + vb[2] - 30 && p.y > vb[1] + 20 && p.y < vb[1] + vb[3] - 20;
+  for (const [id, g] of Object.entries(pins)) {
+    const p = byP[id];
+    const show = () => { tip.replaceChildren(h('b', {}, p.name), h('span', {}, p.caption)); tip.classList.add('on'); const r = svg.getBoundingClientRect(), k = r.width / vb[2], rr = svg.parentElement.getBoundingClientRect();
+      tip.style.left = clamp((p.x - vb[0]) * k + (r.left - rr.left), 80, rr.width - 80) + 'px'; tip.style.top = ((p.y - vb[1]) * k + (r.top - rr.top) - 16) + 'px'; };
+    g.addEventListener('mouseenter', show); g.addEventListener('mouseleave', () => tip.classList.remove('on')); g.addEventListener('focus', show); g.addEventListener('blur', () => tip.classList.remove('on'));
   }
-  card.append(head, h('div', { class: 'atlas-body' }, mentioned.children.length ? h('div', { class: 'atlas-sec' }, h('div', { class: 'atlas-h' }, 'Mentioned in this answer'), mentioned) : null,
-    h('div', { class: 'atlas-grid' }, h('div', { class: 'atlas-col' }, h('div', { class: 'atlas-h' }, icon('map'), 'Ovid’s world'), mapWrap),
-      h('div', { class: 'atlas-col' }, h('div', { class: 'atlas-h' }, icon('cal'), 'His life and times', h('span', { class: 'tl-legend' }, h('i', { class: 'k life' }), 'life', h('i', { class: 'k work' }), 'works', h('i', { class: 'k world' }), 'world')), tl))));
-  setTimeout(() => { const first = $('.tl-item.on', tl); if (first) tl.scrollTop = Math.max(0, first.offsetTop - 60); }, 60);
+
+  // ---------------------------------------------------------------- the timeline: one line, points you click
+  const pos = tlPositions(evs), idxOf = id => evs.findIndex(e => e.id === id);
+  const lbls = new Set(); const kept = [];
+  const order = [...evs.keys()].sort((i, j) => (evs[j].mentioned - evs[i].mentioned) || (i - j));
+  for (const i of [0, evs.length - 1, ...order]) if (!kept.some(k => Math.abs(pos[k] - pos[i]) < 0.075)) { kept.push(i); lbls.add(i); }
+  const firstAD = evs.findIndex(e => e.year > 0), era = firstAD > 0 ? (pos[firstAD - 1] + pos[firstAD]) / 2 : null;
+  const line = h('div', { class: 'tl-line' }, h('i', { class: 'tl-fill' }));
+  const pts = evs.map((e, i) => {
+    const b = h('button', { class: `tl-pt ${e.kind}${e.mentioned ? ' on' : ''}${pos[i] < 0.14 ? ' el' : pos[i] > 0.86 ? ' er' : ''}`, style: `left:${(pos[i] * 100).toFixed(2)}%`, 'data-tip': `${e.label}: ${e.title}`, 'aria-label': `${e.label}: ${e.title}`, onclick: () => select({ t: 'e', id: e.id }) }, h('i'));
+    return b;
+  });
+  const yrs = evs.map((e, i) => lbls.has(i) ? h('span', { class: 'tl-yr' + (e.mentioned ? ' on' : ''), style: `left:${(pos[i] * 100).toFixed(2)}%`, 'data-i': i }, e.label.replace('c. ', '')) : null);
+  const track = h('div', { class: 'tl-track', role: 'group', 'aria-label': 'Timeline of Ovid’s life and times', tabindex: -1 }, line, era != null ? h('div', { class: 'tl-era', style: `left:${(era * 100).toFixed(2)}%` }, h('span', {}, 'BC'), h('span', {}, 'AD')) : null, ...pts, ...yrs);
+  track.addEventListener('keydown', e => { if (e.key === 'ArrowRight') { e.preventDefault(); step(1); } if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); } });
+  const prev = h('button', { class: 'tl-nav', title: 'Earlier (←)', 'aria-label': 'Earlier event', onclick: () => step(-1) }, icon('chevron')), next = h('button', { class: 'tl-nav r', title: 'Later (→)', 'aria-label': 'Later event', onclick: () => step(1) }, icon('chevron'));
+  const timeBox = h('div', { class: 'at-time' }, prev, track, next);
+  const legend = h('div', { class: 'tl-legend' }, h('span', {}, h('i', { class: 'k life' }), 'life'), h('span', {}, h('i', { class: 'k work' }), 'works'), h('span', {}, h('i', { class: 'k world' }), 'world'), h('span', {}, h('i', { class: 'k mentioned' }), 'date in answer'));
+
+  // ---------------------------------------------------------------- what is mentioned, and the one thing shown at a time
+  const chips = h('div', { class: 'at-chips' });
+  const chipEls = [];
+  for (const d of a.dates) { const key = d.event || 'y' + d.year; const c = h('button', { class: 'at-chip date', onclick: () => select({ t: 'e', id: key }) }, icon('cal'), d.label); c.dataset.k = 'e:' + key; chipEls.push(c); chips.append(c); }
+  for (const p of a.places) { const c = h('button', { class: 'at-chip place', onclick: () => select({ t: 'p', id: p.id }) }, icon('flag'), p.name); c.dataset.k = 'p:' + p.id; chipEls.push(c); chips.append(c); }
+  const detail = h('div', { class: 'at-detail', 'aria-live': 'polite' });
+  let sel = null;
+  function step(d) {
+    let i = sel && sel.t === 'e' ? idxOf(sel.id) : (sel && sel.t === 'p' ? (d > 0 ? -1 : evs.length) : -1);
+    i = clamp(i + d, 0, evs.length - 1); select({ t: 'e', id: evs[i].id }); const b = pts[i]; if (b && document.activeElement && track.contains(document.activeElement)) b.focus();
+  }
+  function select(s) {
+    sel = s; const ev = s.t === 'e' ? evs[idxOf(s.id)] : null, pl = s.t === 'p' ? byP[s.id] : (ev && ev.place ? byP[ev.place] : null); if (s.t === 'e' && !ev) return;
+    pts.forEach((b, i) => b.classList.toggle('sel', !!ev && evs[i].id === ev.id)); const si = ev ? idxOf(ev.id) : -1;
+    line.firstChild.style.width = si >= 0 ? (pos[si] * 100) + '%' : '0%'; $$('.tl-yr', track).forEach(y => y.classList.toggle('sel', +y.dataset.i === si));
+    for (const [id, g] of Object.entries(pins)) g.classList.toggle('sel', !!pl && pl.id === id);
+    chipEls.forEach(c => c.classList.toggle('on', c.dataset.k === (s.t === 'e' ? 'e:' + s.id : 'p:' + s.id)));
+    prev.disabled = !!ev && si <= 0; next.disabled = !!ev && si >= evs.length - 1;
+    const wantRoute = pl && (pl.id === 'tomis') || a.places.some(p => p.id === 'tomis') || a.events.some(e => e.mentioned && e.id === 'exile'); route.classList.toggle('show', !!wantRoute);
+    if (pl && !inView(pl)) animateVB(boxFor([...focusSet(), pl]), 520);
+    if (pl) svg.append(pins[pl.id]);                                             // bring the selected pin to the front
+    paintDetail(ev, pl);
+  }
+  function paintDetail(ev, pl) {
+    const kids = [];
+    if (ev) {
+      kids.push(h('div', { class: 'ad-top' }, h('span', { class: 'ad-kind ' + ev.kind }, KIND_NAME[ev.kind] || 'Event'), ev.mentioned ? h('span', { class: 'badge accent' }, 'in this answer') : null),
+        h('div', { class: 'ad-year' }, ev.label), h('div', { class: 'ad-title' }, ev.title), h('p', { class: 'ad-cap' }, ev.caption));
+      if (pl) kids.push(h('div', { class: 'ad-links' }, h('button', { class: 'at-chip place', onclick: () => select({ t: 'p', id: pl.id }) }, icon('flag'), pl.name)));
+    } else if (pl) {
+      const here = evs.filter(e => e.place === pl.id);
+      kids.push(h('div', { class: 'ad-top' }, h('span', { class: 'ad-kind place' }, 'Place'), pl.mentioned ? h('span', { class: 'badge accent' }, 'in this answer') : null),
+        h('div', { class: 'ad-title big' }, pl.name), h('p', { class: 'ad-cap' }, pl.caption));
+      if (here.length) kids.push(h('div', { class: 'ad-links' }, h('span', { class: 'ad-lab' }, 'Happened here'), ...here.map(e => h('button', { class: 'at-chip date', onclick: () => select({ t: 'e', id: e.id }) }, icon('cal'), `${e.label}: ${e.title}`))));
+    }
+    detail.replaceChildren(...kids); detail.classList.remove('swap'); void detail.offsetWidth; detail.classList.add('swap');
+  }
+
+  const inner = h('div', { class: 'atlas-inner' },
+    chips.children.length ? h('div', { class: 'at-sec' }, h('div', { class: 'at-lab' }, 'In this answer'), chips) : null,
+    mapBox, h('div', { class: 'at-tl-head' }, h('div', { class: 'at-lab' }, icon('cal'), 'His life and times'), legend), timeBox, detail);
+  card.append(head, h('div', { class: 'atlas-body' }, inner));
+  // start on the first date the answer mentions (else the first place), with the map framed around what it talks about
+  const firstE = evs.find(e => e.mentioned), start = firstE ? { t: 'e', id: firstE.id } : a.places.length ? { t: 'p', id: a.places[0].id } : { t: 'e', id: evs[0].id };
+  requestAnimationFrame(() => { setVB(boxFor(focusSet().length ? focusSet() : [])); select(start); });
+  if (window.ResizeObserver) new ResizeObserver(() => applyScale()).observe(svg);
   return card;
 }
 
@@ -260,3 +357,35 @@ function addMicButton() {
   const b = h('button', { class: 'mic', id: 'btn-mic', title: 'Dictate a message', onclick: toggleMic, 'aria-label': 'Dictate a message' }, icon('mic'));
   $('#btn-send').before(b);
 }
+
+// ======================================================================== quote a passage into your next message
+// Select text in one of Ovid's answers, press Quote, and the next thing you send starts (for the model only) with
+// You said "...".  You see it as a small quote card above the box and on your message; it is not typed into your text.
+function selectedQuote() {
+  const sel = window.getSelection(); if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+  const range = sel.getRangeAt(0); const root = range.commonAncestorContainer; const el = root.nodeType === 1 ? root : root.parentElement;
+  const bubble = el && el.closest('.msg.ovid .bubble'); if (!bubble) return null;
+  const text = sel.toString().replace(/\s+/g, ' ').trim(); if (text.length < 3) return null;
+  return { text, rect: range.getBoundingClientRect() };
+}
+function hideQuotePop() { const p = $('#quote-pop'); if (p) p.classList.remove('on'); }
+function updateQuotePop() {
+  const q = selectedQuote(); let p = $('#quote-pop');
+  if (!q) return hideQuotePop();
+  if (!p) { p = h('button', { id: 'quote-pop', class: 'quote-pop', title: 'Quote this in your next message', onmousedown: e => e.preventDefault(), onclick: () => { const s = selectedQuote(); if (s) setQuote(s.text); window.getSelection().removeAllRanges(); hideQuotePop(); } }, icon('quote'), 'Quote'); document.body.append(p); }
+  const r = q.rect, w = 86, left = clamp(r.left + r.width / 2 - w / 2, 8, innerWidth - w - 8); const above = r.top > 56;
+  p.style.left = left + 'px'; p.style.top = (above ? r.top - 42 : r.bottom + 8) + 'px'; p.classList.add('on');
+}
+function setQuote(text) {
+  S.quote = text.length > 600 ? text.slice(0, 600).replace(/\s+\S*$/, '') + '…' : text; paintQuote(); const i = $('#input'); if (i) i.focus();
+}
+function clearQuote() { S.quote = ''; paintQuote(); }
+function paintQuote() {
+  const box = $('#quote-chip'); if (!box) return; box.replaceChildren();
+  box.classList.toggle('hidden', !S.quote); if (!S.quote) return;
+  box.append(icon('quote'), h('div', { class: 'qc-t' }, h('b', {}, 'Quoting Ovid'), h('span', {}, S.quote)), h('button', { class: 'icon-btn sm', title: 'Remove the quote', onclick: () => { clearQuote(); $('#input').focus(); } }, icon('close')));
+}
+document.addEventListener('mouseup', () => setTimeout(updateQuotePop, 10));
+document.addEventListener('keyup', e => { if (e.key.startsWith('Arrow') || e.key === 'Shift') setTimeout(updateQuotePop, 10); });
+document.addEventListener('scroll', hideQuotePop, true);
+document.addEventListener('mousedown', e => { if (!e.target.closest('#quote-pop')) hideQuotePop(); });

@@ -251,7 +251,7 @@ async function renderDocs() {
   ['dragenter', 'dragover'].forEach(ev => zone.addEventListener(ev, e => { e.preventDefault(); zone.classList.add('over'); }));
   ['dragleave', 'drop'].forEach(ev => zone.addEventListener(ev, e => { e.preventDefault(); zone.classList.remove('over'); }));
   zone.addEventListener('drop', e => upload([...e.dataTransfer.files]));
-  card.replaceChildren(h('h3', {}, icon('folder'), 'Your documents'), h('p', { class: 'sub' }, 'Ovid can look things up in your own readings: class handouts, vocab lists, essays. He quotes the passage and names the file.'), zone, input, status,
+  card.replaceChildren(...[h('h3', {}, icon('folder'), 'Your documents'), h('p', { class: 'sub' }, 'Ovid can look things up in your own readings: class handouts, vocab lists, essays. He quotes the passage and names the file.'), zone, input, status,
     docs.length ? h('div', { class: 'doc-list' }, docs.map(d => h('div', { class: 'doc-item' }, icon('note'), h('div', { class: 'grow' }, h('b', {}, d.name), h('small', {}, `${d.chunks} pieces${d.pages ? ' · ' + d.pages + ' pages' : ''} · ${d.kb} KB · ${fmtDate(d.added)}`)),
-      h('button', { class: 'icon-btn sm', title: 'Remove this document', onclick: async () => { if (await confirmDialog('Remove “' + d.name + '”?', 'Ovid will forget it. Your original file is untouched.', 'Remove')) { await api('docs_remove', d.id); renderDocs(); toast('Removed'); } } }, icon('trash'))))) : null);
+      h('button', { class: 'icon-btn sm', title: 'Remove this document', onclick: async () => { if (await confirmDialog('Remove “' + d.name + '”?', 'Ovid will forget it. Your original file is untouched.', 'Remove')) { await api('docs_remove', d.id); renderDocs(); toast('Removed'); } } }, icon('trash'))))) : null].filter(Boolean));
 }

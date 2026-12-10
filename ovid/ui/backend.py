@@ -808,59 +808,201 @@ class Api:
         return {"hits": hits, "persona": lib.persona_like(query), "chosen": chosen.entry.id if chosen else None,
                 "total": len(lib.entries)}
 
-    def _notes_file(self) -> Path:
+    # ---- your note files: data/library/*.txt, one file per theme (childhood.txt, exile.txt ...) ----
+    DEFAULT_FILE = "my_notes.txt"
+
+    @staticmethod
+    def _file_path(name: str) -> Path:
         from .. import library
-        return library.LIBRARY_DIR / "my_notes.txt"
+        stem = re.sub(r"[^a-z0-9_-]+", "-", Path(str(name or "")).stem.strip().lower()).strip("-_")[:40]
+        return library.LIBRARY_DIR / f"{stem or 'my_notes'}.txt"
+
+    @staticmethod
+    def _tags(s: str) -> list[str]:
+        return [t.strip() for t in (s or "").split(",") if t.strip()]
+
+    def _read_file(self, f: Path) -> list[dict]:
+        from .. import library
+        out = []
+        for i, (meta, body, _) in enumerate(library.parse_notes(f.read_text(encoding="utf8"), f.stem)):
+            out.append({"idx": i, "title": meta.get("title", ""), "kind": library.clean_kind(meta.get("kind")),
+                        "tags": meta.get("tags", ""), "source": meta.get("source", ""), "q": meta.get("q", ""), "text": body})
+        return out
 
     def notes(self) -> list[dict]:
         from .. import library
-        out = []
         library.LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
-        for f in sorted(library.LIBRARY_DIR.glob("*.txt")):
-            entries = []
-            for i, (meta, body, _) in enumerate(library.parse_notes(f.read_text(encoding="utf8"), f.stem)):
-                entries.append({"idx": i, "title": meta.get("title", ""), "kind": meta.get("kind", "note"),
-                                "tags": meta.get("tags", ""), "source": meta.get("source", ""),
-                                "q": meta.get("q", ""), "text": body})
-            out.append({"file": f.name, "editable": f.name == "my_notes.txt", "entries": entries})
-        if not any(f["file"] == "my_notes.txt" for f in out):
-            out.insert(0, {"file": "my_notes.txt", "editable": True, "entries": []})
+        out = [{"file": f.name, "name": library.pretty_name(f.stem), "editable": True, "entries": self._read_file(f)}
+               for f in sorted(library.LIBRARY_DIR.glob("*.txt"))]
+        if not any(f["file"] == self.DEFAULT_FILE for f in out):
+            out.insert(0, {"file": self.DEFAULT_FILE, "name": "My Notes", "editable": True, "entries": []})
         return out
 
-    def _write_notes(self, entries: list[dict]) -> None:
+    def _write_file(self, name: str, entries: list[dict]) -> None:
+        from .. import library
         blocks = []
         for e in entries:
-            head = [f"title: {e['title'].strip()}", f"kind: {e.get('kind') or 'note'}"]
+            head = [f"title: {e['title'].strip()}", f"kind: {library.clean_kind(e.get('kind'))}"]
             for k in ("tags", "source", "q"):
                 if (e.get(k) or "").strip():
                     head.append(f"{k}: {e[k].strip()}")
             blocks.append("\n".join(head) + "\n\n" + e["text"].strip())
-        f = self._notes_file()
+        f = self._file_path(name)
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text("\n===\n".join(blocks) + "\n", encoding="utf8")
+        if f.exists():                                                  # the app rewrites the file in its own format: keep your original
+            f.with_suffix(".txt.bak").write_bytes(f.read_bytes())
+        f.write_text("\n===\n".join(blocks) + ("\n" if blocks else ""), encoding="utf8")
         self._engine.reset_library()
 
+    def _file_entries(self, name: str) -> list[dict]:
+        f = self._file_path(name)
+        return self._read_file(f) if f.exists() else []
+
     def note_save(self, note: dict) -> dict:
-        mine = next(f for f in self.notes() if f["file"] == "my_notes.txt")["entries"]
         if not (note.get("title") or "").strip() or not (note.get("text") or "").strip():
             return {"error": "A note needs a title and some text."}
+        from .. import library
+        target = self._file_path(note.get("file") or self.DEFAULT_FILE).name
+        src = self._file_path(note.get("src") or target).name
         idx = note.get("idx")
         clean = {k: (note.get(k) or "").replace("\n===", "\n ==").strip() for k in ("title", "kind", "tags", "source", "q", "text")}
-        clean["kind"] = clean["kind"] if clean["kind"] in ("note", "fact", "opinion", "essay") else "note"
+        clean["kind"] = library.clean_kind(clean["kind"])
         clean["title"] = clean["title"].replace("\n", " ")
-        if idx is None or idx >= len(mine):
-            mine.append(clean)
+        old = self._file_entries(src)
+        if idx is not None and 0 <= idx < len(old) and src == target:
+            old[idx] = clean
+            self._write_file(target, old)
         else:
-            mine[idx] = clean
-        self._write_notes(mine)
+            if idx is not None and 0 <= idx < len(old):                     # moved to another file
+                del old[idx]
+                self._write_file(src, old)
+            mine = self._file_entries(target)
+            mine.append(clean)
+            self._write_file(target, mine)
         return {"ok": True, "notes": self.notes()}
 
-    def note_delete(self, idx: int) -> dict:
-        mine = next(f for f in self.notes() if f["file"] == "my_notes.txt")["entries"]
+    def note_delete(self, idx: int, file: str = "") -> dict:
+        name = self._file_path(file or self.DEFAULT_FILE).name
+        mine = self._file_entries(name)
         if 0 <= idx < len(mine):
             del mine[idx]
-            self._write_notes(mine)
+            self._write_file(name, mine)
         return {"ok": True, "notes": self.notes()}
+
+    def file_create(self, name: str) -> dict:
+        f = self._file_path(name)
+        if not re.search(r"[A-Za-z0-9]", str(name or "")):
+            return {"error": "Give the file a name, like Childhood."}
+        if f.exists():
+            return {"error": f"{f.name} already exists."}
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("", encoding="utf8")
+        return {"ok": True, "file": f.name, "notes": self.notes()}
+
+    def file_rename(self, file: str, name: str) -> dict:
+        f, g = self._file_path(file), self._file_path(name)
+        if not f.exists():
+            return {"error": "That file is gone."}
+        if g.exists() and g != f:
+            return {"error": f"{g.name} already exists."}
+        f.rename(g)
+        self._engine.reset_library()
+        return {"ok": True, "file": g.name, "notes": self.notes()}
+
+    def file_delete(self, file: str) -> dict:
+        f = self._file_path(file)
+        if f.exists():
+            f.rename(f.with_suffix(".txt.deleted"))                         # recoverable: rename it back to .txt
+            self._engine.reset_library()
+        return {"ok": True, "notes": self.notes()}
+
+    # ---- browsing ----
+    _SHELF_BUILTIN = {"poems": ("poem_lat", "poem_eng", "poem_pair"), "myths": ("myth",), "stats": ("stat",)}
+
+    def lib_shelves(self) -> dict:
+        """What is on the shelves: your files, your kinds, the built-in sets."""
+        from .. import library
+        files, kinds = [], {}
+        for f in self.notes():
+            for e in f["entries"]:
+                kinds[e["kind"]] = kinds.get(e["kind"], 0) + 1
+            files.append({"file": f["file"], "name": f["name"], "count": len(f["entries"])})
+        lib = self._engine.library()
+        built = {"poems": 0, "myths": 0, "stats": 0, "documents": 0}
+        if lib is not None:
+            for e in lib.entries:
+                if e.kind in self._SHELF_BUILTIN["poems"]:
+                    built["poems"] += 1
+                elif e.kind == "myth":
+                    built["myths"] += 1
+                elif e.kind == "stat":
+                    built["stats"] += 1
+                elif e.group == "Documents":
+                    built["documents"] += 1
+                    kinds[e.kind] = kinds.get(e.kind, 0) + 1
+        mine = sum(f["count"] for f in files)
+        return {"files": files, "kinds": [{"kind": k, "count": n} for k, n in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0]))],
+                "built": built, "mine": mine, "total": mine + sum(built.values()), "indexed": lib is not None and len(lib.entries),
+                "error": None if lib is not None else self._engine.lib_error}
+
+    def lib_browse(self, shelf: str = "all", q: str = "", sort: str = "file", offset: int = 0, limit: int = 30) -> dict:
+        """Every entry you can open in the library, filtered by shelf ("all", "file:exile.txt", "kind:geo", "poems", "myths",
+        "stats", "documents") and by words (all of them must appear), paged."""
+        from .. import library
+        shelf, sort = str(shelf or "all"), str(sort or "file")
+        words = re.findall(r"[^\s]+", str(q or "").lower())
+        offset, limit = max(0, int(offset or 0)), max(1, min(int(limit or 30), 100))
+        want_mine = shelf in ("all",) or shelf.startswith(("file:", "kind:"))
+        items = []
+        if want_mine:
+            for f in self.notes():
+                if shelf.startswith("file:") and f["file"] != shelf[5:]:
+                    continue
+                for e in f["entries"]:
+                    if shelf.startswith("kind:") and e["kind"] != shelf[5:]:
+                        continue
+                    items.append({"key": f"{f['file']}:{e['idx']}", "file": f["file"], "group": f["name"], "editable": True, "idx": e["idx"],
+                                  "title": e["title"], "kind": e["kind"], "tags": self._tags(e["tags"]), "source": e["source"],
+                                  "q": [x.strip() for x in e["q"].split("|") if x.strip()], "text": e["text"]})
+        lib = self._engine.library() if (shelf in ("all", "poems", "myths", "stats", "documents") or shelf.startswith("kind:")) else None
+        if lib is not None:
+            seen = set()
+            for e in lib.entries:
+                if e.kind not in library.BUILTIN_KINDS and e.group != "Documents":
+                    continue
+                if e.group == "Documents":
+                    if shelf not in ("all", "documents") and shelf != f"kind:{e.kind}":
+                        continue
+                    k = e.id.rsplit(":", 1)[0]                                   # a note's chunks become one entry again
+                    if k in seen:
+                        for it in reversed(items):
+                            if it["key"] == k:
+                                it["text"] += " " + e.text
+                                break
+                        continue
+                    seen.add(k)
+                    items.append({"key": k, "file": "", "group": "Documents", "editable": False, "title": e.title, "kind": e.kind, "tags": e.tags,
+                                  "source": e.source, "q": e.q, "text": e.text})
+                    continue
+                name = "poems" if e.kind.startswith("poem") else e.kind + "s"
+                if shelf not in ("all", name):
+                    continue
+                items.append({"key": e.id, "file": "", "group": {"poems": "Poems", "myths": "Myths", "stats": "Stats"}[name], "editable": False,
+                              "title": e.head, "kind": e.kind, "tags": e.tags, "source": e.source, "q": [], "text": e.body})
+        if words:
+            def hay(it):
+                return " ".join([it["title"], it["text"], " ".join(it["tags"]), it["source"], it["group"], it["kind"]]).lower()
+            items = [it for it in items if all(w in hay(it) for w in words)]
+        if sort == "az":
+            items.sort(key=lambda it: it["title"].lower())
+        elif sort == "kind":
+            items.sort(key=lambda it: (it["kind"], it["title"].lower()))
+        elif sort == "long":
+            items.sort(key=lambda it: -len(it["text"]))
+        total = len(items)
+        page = [{**it, "text": it["text"] if len(it["text"]) <= 900 else it["text"][:900].rsplit(" ", 1)[0] + "…", "more": len(it["text"]) > 900}
+                for it in items[offset:offset + limit]]
+        return {"items": page, "total": total, "offset": offset, "words": words}
 
     # ------------------------------------------------------------------ training
     def _data_status(self) -> dict:

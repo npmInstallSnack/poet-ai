@@ -322,3 +322,10 @@ University (http://www.perseus.tufts.edu), CC BY-SA, via github.com/PerseusDL. W
 as maintained at github.com/mk270/whitakers-words. Webster's 1913: github.com/matthewreagan/WebstersEnglishDictionary.
 Alpaca: Stanford CRFM (CC BY-NC 4.0). Gutenberg samples via NLTK. Downloaded data is *not* committed; it is fetched
 on your machine.
+
+### The Library tab
+
+- **Shelves:** one per note file in `data/library/` (`childhood.txt` shows as *Childhood*), plus filters for every `kind` you use and the built-in Poems, Myths, Stats and Documents.
+- **Browse and filter:** list or grid, live word filter with highlights, sort, click an entry to read all of it, click a tag to filter by it. *Ask like Ovid* shows which entry he would quote for a question.
+- **Edit:** new, edit, delete and move notes between files, create, rename and delete files. The app keeps a `.bak` of a file before rewriting it, and a deleted file becomes `.txt.deleted`.
+- **Kinds are free-form:** write `kind: geo`, `kind: meta`, `kind: history`, anything.

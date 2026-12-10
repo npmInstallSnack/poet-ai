@@ -1,6 +1,6 @@
 # Your library
 
-Drop `.txt` files in this folder. Ovid looks things up here while he talks: **no training needed**.
+Drop `.txt` files in this folder, as many as you like, one per theme (`childhood.txt`, `exile.txt`, `career.txt`, `politics.txt`). The Library tab shows each file as a shelf named after it, without `.txt` and capitalised (Childhood, Exile ...). Ovid looks things up here while he talks: **no training needed**.
 Edit a file, save it, start `python -m ovid chat` again.
 
 ## Format
@@ -21,7 +21,7 @@ title: Next entry ...
 ```
 
 * `title` is the most important line: questions are matched against it (and the tags) first. Use the words a person would ask with.
-* `kind`: `fact`, `stat`, `opinion` or `essay` (anything else is just `note`).
+* `kind`: anything you like, one word: `fact`, `opinion`, `meta`, `helper`, `latin`, `geo`, `history`... (lowercase letters, digits, `-`, `_`; blank means `note`). The app lists every kind you use as a filter.
 * `tags`: extra words that should find this entry.
 * `source`: where it came from (shown by `/why`; cite your real sources, it counts for the research part of the rubric).
 * `q`: optional example questions, separated by `|`. They are used when the model is trained on copying from notes and by `python -m ovid library eval`.

@@ -33,7 +33,18 @@ LIBRARY_DIR = DATA / "library"
 INDEX_FILE = PROCESSED / "library.jsonl"
 HOLDOUT_FILE = PROCESSED / "library_holdout.json"
 
-KINDS_NOTES = ("note", "fact", "opinion", "essay", "stat", "myth")
+BUILTIN_KINDS = ("poem_lat", "poem_eng", "poem_pair", "myth", "stat")      # made by the program; every other kind is yours
+
+
+def clean_kind(k: str | None) -> str:
+    """Any kind you like in a note file (meta, helper, latin, geo, history ...): lowercase letters, digits, - and _."""
+    k = re.sub(r"[^a-z0-9_-]+", "-", (k or "").strip().lower()).strip("-_")[:24]
+    return k if k and k not in BUILTIN_KINDS else "note"
+
+
+def pretty_name(stem: str) -> str:
+    """childhood -> Childhood, my_notes -> My Notes."""
+    return re.sub(r"[_\-]+", " ", stem).strip().title() or "Notes"
 
 
 @dataclass
@@ -49,6 +60,7 @@ class Entry:
     tags: list[str] = field(default_factory=list)
     q: list[str] = field(default_factory=list)       # optional example questions you expect (used for training/eval)
     gloss: str = ""                 # English glosses of the Latin words (retrieval only, never shown)
+    group: str = ""                 # for your notes: the file they came from, as shown in the library ("Childhood")
 
     @property
     def body(self) -> str:
@@ -374,8 +386,8 @@ def note_entries(max_chunk: int = 420) -> list[Entry]:
         return entries
     for f in sorted(LIBRARY_DIR.rglob("*.txt")):          # also data/library/docs/ (your uploaded documents)
         for n, (meta, body, src) in enumerate(parse_notes(f.read_text(encoding="utf8"), f.stem)):
-            kind = meta.get("kind", "note").lower()
-            kind = kind if kind in ("note", "fact", "opinion", "essay") else "note"
+            kind = clean_kind(meta.get("kind"))
+            group = "Documents" if f.parent != LIBRARY_DIR else pretty_name(f.stem)
             sentences = re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", body))
             chunks, cur = [], ""
             for s in sentences:                       # long essays become several searchable chunks
@@ -388,7 +400,7 @@ def note_entries(max_chunk: int = 420) -> list[Entry]:
                 chunks.append(cur)
             for j, ch in enumerate(chunks):
                 entries.append(Entry(
-                    id=f"{f.stem}:{n}:{j}", kind=kind, title=meta["title"], text=ch,
+                    id=f"{f.stem}:{n}:{j}", kind=kind, title=meta["title"], text=ch, group=group,
                     source=meta.get("source", src),
                     tags=[t.strip() for t in meta.get("tags", "").split(",") if t.strip()],
                     q=[q.strip() for q in meta.get("q", "").split("|") if q.strip()]))
@@ -414,7 +426,7 @@ def load(rebuild: bool = False) -> Library:
         entries = build(verbose=False)
     else:
         entries = [Entry(**json.loads(l)) for l in INDEX_FILE.read_text(encoding="utf8").splitlines() if l.strip()]
-        entries = [e for e in entries if e.kind not in ("note", "fact", "opinion", "essay")] + note_entries()
+        entries = [e for e in entries if e.kind in BUILTIN_KINDS] + note_entries()
     return Library(entries)
 
 
@@ -435,7 +447,7 @@ def main(argv: list[str] | None = None) -> None:
     elif args.action == "list":
         lib = load()
         for e in lib.entries:
-            if e.kind in ("note", "fact", "opinion", "essay", "stat"):
+            if e.kind not in BUILTIN_KINDS or e.kind == "stat":
                 print(f"[{e.kind}] {e.title}  ({e.source})\n    {e.text[:110]}")
     elif args.action == "stats":
         lib = load()

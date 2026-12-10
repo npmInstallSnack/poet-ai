@@ -86,3 +86,31 @@ def test_names_pins_gallery_and_instructions(tmp_path, monkeypatch):
     api.rename_model("tiny_sft.pt", ""); assert api.settings()["model_names"] == {}
     x = qwen_data.system_extras({"user_name": "Sam", "custom_chat": "Be brief."})
     assert "called Sam" in x and "Be brief." in x and qwen_data.system_extras({}) == ""
+
+
+def test_library_kinds_are_free_and_files_are_shelves(tmp_path, monkeypatch):
+    from ovid import library
+    monkeypatch.setattr(library, "LIBRARY_DIR", tmp_path / "lib")
+    monkeypatch.setattr(library, "INDEX_FILE", tmp_path / "none.jsonl")
+    assert [library.clean_kind(k) for k in ("Geo", " meta ", "Latin!", "stat", "poem_lat", "", None)] == ["geo", "meta", "latin", "note", "note", "note", "note"]
+    assert library.pretty_name("my_notes") == "My Notes" and library.pretty_name("childhood") == "Childhood"
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "exile.txt").write_text("title: Tomis\nkind: geo\ntags: black sea\n\nA cold town on the Black Sea.\n===\ntitle: Why\nkind: history\n\nAugustus acted in AD 8.\n")
+    ents = library.note_entries()
+    assert {e.kind for e in ents} == {"geo", "history"} and {e.group for e in ents} == {"Exile"}
+    api = backend.Api(S.Store(tmp_path))
+    api.note_save({"title": "Childhood note", "kind": "Meta", "text": "I loved poetry as a boy.", "file": "childhood.txt"})
+    assert api.file_create("Politics")["file"] == "politics.txt" and "error" in api.file_create("politics")
+    shelves = api._engine.library and api.lib_shelves()
+    assert {f["name"] for f in shelves["files"]} >= {"Exile", "Childhood", "Politics"} and {k["kind"] for k in shelves["kinds"]} == {"geo", "history", "meta"}
+    b = api.lib_browse("file:exile.txt")
+    assert b["total"] == 2 and all(i["group"] == "Exile" for i in b["items"])
+    assert api.lib_browse("kind:meta")["items"][0]["title"] == "Childhood note"
+    assert api.lib_browse("file:exile.txt", "black sea")["total"] == 1 and api.lib_browse("file:exile.txt", "augustus ad")["total"] == 1 and api.lib_browse("file:exile.txt", "zzz")["total"] == 0
+    # move a note to another file, keeping a backup of the file the app rewrote
+    r = api.note_save({"idx": 0, "src": "exile.txt", "file": "politics.txt", "title": "Tomis", "kind": "geo", "text": "A cold town."})
+    assert [e["title"] for e in next(f for f in r["notes"] if f["file"] == "politics.txt")["entries"]] == ["Tomis"]
+    assert (tmp_path / "lib" / "exile.txt.bak").exists()
+    assert api.file_rename("politics.txt", "Power")["file"] == "power.txt"
+    api.file_delete("power.txt")
+    assert not (tmp_path / "lib" / "power.txt").exists() and (tmp_path / "lib" / "power.txt.deleted").exists()

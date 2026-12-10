@@ -1,0 +1,883 @@
+"""The app's brain: everything the page can ask for.  Pure Python, no GUI toolkit, so it is easy to test.
+
+Every public method of `Api` is callable from the page (`await api.send(...)`).  Names starting with `_` are private
+and are never exposed.  The page learns about progress by polling `poll()` (generation) and `train_poll()` (training).
+"""
+from __future__ import annotations
+
+import gc
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import torch
+
+from .. import ask
+from .. import qwen as Q
+from .. import tokenizer as T
+from ..model import GPT, GPTConfig, PRESETS
+from ..paths import CKPT, PROCESSED, RAW, ROOT
+from ..train import load_ckpt, pick_device
+from . import images, jobs, titles
+from .store import Store
+from .tts import Speaker, clean_for_speech
+
+DEMO = bool(os.environ.get("OVID_UI_DEMO"))
+MASK = "••••••••"                                     # what the page sees instead of an API key
+_NAME = re.compile(r"^(?P<preset>[a-z0-9]+)_(?P<stage>sft|pretrain)(?P<prev>_prev)?\.pt$")
+
+
+class _Cancel(Exception):
+    pass
+
+
+class _Done(Exception):                      # leave the generation block early, nothing went wrong
+    pass
+
+
+def _params_m(cfg: dict) -> float:
+    try:
+        with torch.device("meta"):
+            return GPT(GPTConfig(**cfg)).num_params() / 1e6
+    except Exception:
+        return 0.0
+
+
+class Engine:
+    """Loads checkpoints and generates text.  One generation at a time."""
+
+    def __init__(self, store: Store):
+        self.store = store
+        self.model = self.tok = None
+        self.name = ""
+        self.stage = ""
+        self.device = None
+        self.lib = None
+        self.lib_error = ""
+        self._meta: dict[str, tuple[float, dict]] = {}
+        self.gen: dict | None = None
+        self._gid = 0
+        self._cancel = False
+        self._busy = threading.Lock()
+        self._lib_lock = threading.Lock()
+        self._checker = None
+        self._checker_for = None
+
+    # models ----------------------------------------------------------------------------
+    def models(self) -> list[dict]:
+        out = []
+        for f in sorted(CKPT.glob("*.pt")):
+            if f.name.endswith(".last.pt"):
+                continue
+            m = _NAME.match(f.name)
+            mt = f.stat().st_mtime
+            if f.name not in self._meta or self._meta[f.name][0] != mt:
+                try:
+                    try:
+                        ck = torch.load(f, map_location="cpu", weights_only=False, mmap=True)
+                    except Exception:
+                        ck = torch.load(f, map_location="cpu", weights_only=False)
+                    info = {"config": ck.get("config", {}), "step": ck.get("step"), "val": ck.get("best_val"),
+                            "stage": ck.get("stage")}
+                    del ck
+                except Exception as e:                     # a half-written or foreign file: show it, greyed out
+                    info = {"error": str(e)[:120]}
+                self._meta[f.name] = (mt, info)
+            info = self._meta[f.name][1]
+            stage = info.get("stage") or (m.group("stage") if m else "")
+            kind = {"sft": "Chat model", "pretrain": "Base model (raw verse)"}.get(stage, "Checkpoint")
+            if m and m.group("prev"):
+                kind = "Previous chat model"
+            cfg = info.get("config") or {}
+            out.append({"file": f.name, "preset": m.group("preset") if m else f.stem, "stage": stage, "kind": kind,
+                        "params_m": round(_params_m(cfg), 1) if cfg else 0, "context": cfg.get("block_size"),
+                        "step": info.get("step"), "val": info.get("val"), "error": info.get("error"),
+                        "size_mb": round(f.stat().st_size / 1e6, 1), "modified": mt, "loaded": f.name == self.name})
+        for d in Q.adapters():
+            if d.name.endswith(".training"):                      # still being written by a running job
+                continue
+            meta = Q.read_meta(d)
+            size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file()) / 1e6
+            out.append({"file": d.name, "label": d.name, "preset": Q.slug(meta.get("base", d.name)), "stage": "qwen",
+                        "kind": "Previous Qwen fine-tune" if d.name.endswith("_prev") else "Qwen fine-tune",
+                        "params_m": meta.get("params_total_m", 0), "context": None, "step": meta.get("steps"),
+                        "val": meta.get("val"), "error": None, "size_mb": round(size, 1), "modified": d.stat().st_mtime,
+                        "loaded": d.name == self.name, "base": meta.get("base"), "base_ready": Q.is_cached(meta.get("base", ""))})
+        for bid, label, billions, _, _ in Q.BASES:
+            if Q.is_cached(bid):
+                out.append({"file": "base:" + bid, "label": label + " (prompted, not fine-tuned)", "preset": Q.slug(bid),
+                            "stage": "qwen", "kind": "Qwen, prompted only", "params_m": billions * 1000, "context": None,
+                            "step": None, "val": None, "error": None, "size_mb": 0, "modified": 0,
+                            "loaded": "base:" + bid == self.name, "base": bid, "base_ready": True})
+        names = self.store.settings().get("model_names") or {}
+        for m in out:
+            m["alias"] = names.get(m["file"], "")
+        order = {"sft": 0, "qwen": 1, "pretrain": 2}
+        return sorted(out, key=lambda m: (order.get(m["stage"], 3), m["file"]))
+
+    def _load_qwen(self, name: str, device: str) -> dict:
+        ok, why = Q.available()
+        if not ok:
+            return {"error": why}
+        spec = name[5:] if name.startswith("base:") else Path(name).name
+        base = spec if name.startswith("base:") else Q.read_meta(CKPT / spec).get("base", "")
+        if not Q.is_cached(base):
+            return {"error": f"The base model {base or '?'} is not downloaded. Train tab, Qwen, Download."}
+        if not self._busy.acquire(blocking=False):
+            return {"error": "Ovid is still answering; stop him first."}
+        try:
+            self.model = self.tok = None                              # free the old model before loading a big one
+            gc.collect()
+            if torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+            dev = pick_device(device)
+            self.model = Q.QwenChat(spec, dev)
+            self.name, self.stage, self.device = name if name.startswith("base:") else spec, "qwen", dev
+            return {"ok": True, "name": self.name, "stage": "qwen", "device": str(dev), "params_m": round(self.model.num_params_m(), 1)}
+        except Exception as e:
+            return {"error": f"could not load {name}: {e}"}
+        finally:
+            self._busy.release()
+
+    def load(self, name: str, device: str = "auto") -> dict:
+        if name.startswith("base:") or (CKPT / Path(name).name).is_dir():
+            return self._load_qwen(name, device)
+        path = CKPT / Path(name).name
+        if not path.exists():
+            return {"error": f"{name} does not exist"}
+        if not (PROCESSED / "tokenizer.json").exists():
+            return {"error": "The tokenizer is missing. Open the Train tab and run Download, then Prepare."}
+        if not self._busy.acquire(blocking=False):
+            return {"error": "Ovid is still answering; stop him first."}
+        try:
+            dev = pick_device(device)
+            self.model, ck = load_ckpt(path, dev)
+            self.model.eval()
+            self.tok = T.load_tokenizer(PROCESSED / "tokenizer.json")
+            self.name, self.stage, self.device = path.name, ck.get("stage", ""), dev
+            return {"ok": True, "name": self.name, "stage": self.stage, "device": str(dev),
+                    "params_m": round(self.model.num_params() / 1e6, 1)}
+        except Exception as e:
+            return {"error": f"could not load {name}: {e}"}
+        finally:
+            self._busy.release()
+
+    # library ---------------------------------------------------------------------------
+    def library(self):
+        with self._lib_lock:
+            if self.lib is None:
+                from .. import library
+                try:
+                    self.lib = library.load()
+                    self.lib_error = ""
+                except Exception as e:                      # no raw data yet: chat still works without a library
+                    self.lib_error = str(e)
+                    self.lib = None
+            return self.lib
+
+    def checker(self):
+        """Looks up the Latin an answer quotes in the real poems (None when there is no library yet)."""
+        lib = self.library()
+        if lib is None:
+            return None
+        if self._checker is None or self._checker_for is not lib:
+            from ..verify import QuoteChecker
+            self._checker, self._checker_for = QuoteChecker(lib), lib
+        return self._checker
+
+    def _check(self, gen: dict) -> None:
+        try:
+            ck = self.checker()
+            gen["checks"] = ck.check(gen["text"]) if ck and not gen["error"] else []
+        except Exception:                                      # never let the safety net break a chat
+            gen["checks"] = []
+
+    def reset_library(self) -> None:
+        with self._lib_lock:
+            self.lib = None
+
+    # generation ------------------------------------------------------------------------
+    @property
+    def busy(self) -> bool:
+        return bool(self.gen and not self.gen["done"])
+
+    def stop(self) -> None:
+        self._cancel = True
+
+    def start(self, chat_id: str, index: int, history: list, line: str, s: dict) -> dict:
+        if self.model is None:
+            return {"error": "No model is loaded. Pick one from the model menu (or train one in the Train tab)."}
+        if self.busy:
+            return {"error": "Ovid is still answering."}
+        self._gid += 1
+        self._cancel = False
+        self.gen = {"gid": self._gid, "chat": chat_id, "i": index, "text": "", "done": False, "error": None,
+                    "note": None, "stats": None, "stopped": False, "checks": []}
+        threading.Thread(target=self._work, args=(self.gen, history, line, s), daemon=True).start()
+        return {"ok": True, "gid": self._gid}
+
+    def _work(self, gen: dict, history: list, line: str, s: dict) -> None:
+        t0 = time.time()
+        ids: list[int] = []
+        try:
+            with self._busy:
+                model, tok = self.model, self.tok
+                raw = self.stage not in ("sft", "qwen")
+                hit = None
+                lib = self.library() if (s["library"] and not raw) else None
+                if self.stage == "qwen":
+                    prompt = ""
+                    hit = lib.retrieve(ask.retrieval_query(history, line)) if lib is not None else None
+                elif raw:
+                    prompt = line.replace("\\n", "\n")
+                else:
+                    prompt, hit = ask.make_prompt(history, line, lib, tok, model.cfg.block_size, s["max_len"],
+                                                  s["memory"])
+                if hit:
+                    gen["note"] = {"head": hit.entry.head, "kind": hit.entry.kind, "source": hit.entry.source,
+                                   "score": round(hit.score, 1), "coverage": round(hit.coverage, 2),
+                                   "matched": hit.matched, "body": hit.entry.note(), "text": hit.entry.note()}
+                grounded = bool(hit)
+                if self.stage == "qwen":
+                    def on_text(t: str) -> None:
+                        gen["text"] = t
+                    text = model.generate(history, line, hit.entry.note() if hit else None, s, on_text, lambda: self._cancel)
+                    gen["stopped"] = self._cancel
+                    gen["text"] = text
+                    ids.extend(model.tok(text, add_special_tokens=False)["input_ids"])
+                    self._check(gen)
+                    raise _Done()
+
+                def on_token(i: int) -> None:
+                    if self._cancel:
+                        raise _Cancel()
+                    ids.append(i)
+                    text = tok.decode(ids)
+                    if not text.endswith("�"):
+                        gen["text"] = text
+
+                x = torch.tensor([tok.encode(prompt).ids], device=self.device)
+                try:
+                    model.generate(x, max_new_tokens=int(s["max_len"]),
+                                   temperature=min(s["temperature"], 0.35) if grounded else s["temperature"],
+                                   top_k=int(s["top_k"]), top_p=float(s["top_p"]),
+                                   repetition_penalty=1.0 if grounded else float(s["repetition"]),
+                                   stop_ids=(T.END, T.EOS, T.USER), on_token=on_token)
+                except _Cancel:
+                    gen["stopped"] = True
+                gen["text"] = tok.decode(ids).strip()
+                if not raw:
+                    nm = (s.get("user_name") or "").strip()[:60]
+                    if nm:                       # the small model cannot follow instructions, so greet by name by rule
+                        gen["text"] = re.sub(r"^(Salve|Hello|Hi)(?=[!.])", lambda m: f"{m.group(1)}, {nm}", gen["text"], count=1)
+                    self._check(gen)
+        except _Done:
+            pass
+        except Exception as e:
+            gen["error"] = f"{type(e).__name__}: {e}"
+        dt = max(time.time() - t0, 1e-6)
+        gen["stats"] = {"tokens": len(ids), "secs": round(dt, 2), "tps": round(len(ids) / dt, 1), "model": self.name}
+        gen["done"] = True
+
+
+class Api:
+    """Public methods = what the page can call."""
+
+    def __init__(self, store: Store | None = None):
+        self._store = store or Store()
+        self._engine = Engine(self._store)
+        self._speaker = Speaker()
+        self._img = images.ImageGen(self._store.root / "images")
+        self._job: jobs.Job | None = None
+        self._active = self._engine
+        self._lock = threading.Lock()
+        threading.Thread(target=self._warm, daemon=True).start()
+
+    def _warm(self) -> None:
+        s = self._store.settings()
+        names = [m["file"] for m in self._engine.models()]
+        if s["model"] in names:
+            self._engine.load(s["model"], s["device"])
+        elif names:                                          # first run: prefer a chat model
+            chat = [m["file"] for m in self._engine.models() if m["stage"] == "sft"]
+            self._engine.load((chat or names)[0], s["device"])
+        if (RAW / "ovid").exists():
+            self._engine.library()
+
+    # ------------------------------------------------------------------ app state
+    def state(self) -> dict:
+        s = self._store.settings()
+        return {"settings": self._pub(s), "models": self._engine.models(), "chats": self._store.list_chats(),
+                "loaded": self._engine.name, "stage": self._engine.stage,
+                "device": str(self._engine.device) if self._engine.device else str(pick_device(s["device"])),
+                "native_tts": self._speaker.native, "demo": DEMO, "busy": self._engine.busy,
+                "library": bool(self._engine.lib), "library_error": self._engine.lib_error,
+                "platform": sys.platform, "data": self._data_status()}
+
+    @staticmethod
+    def _pub(s: dict) -> dict:
+        return {**s, "img_key": MASK if s.get("img_key") else ""}
+
+    def settings(self, patch: dict | None = None) -> dict:
+        if patch:
+            patch = {k: v for k, v in patch.items() if not (k == "img_key" and v == MASK)}
+            return self._pub(self._store.set_settings(patch))
+        return self._pub(self._store.settings())
+
+    # ------------------------------------------------------------------ models
+    def models(self) -> list[dict]:
+        return self._engine.models()
+
+    def load_model(self, name: str) -> dict:
+        s = self._store.settings()
+        r = self._engine.load(name, s["device"])
+        if r.get("ok"):
+            self._store.set_settings({"model": name})
+        return r
+
+    # ------------------------------------------------------------------ chats
+    def chats(self) -> list[dict]:
+        return self._store.list_chats()
+
+    def chat(self, cid: str) -> dict | None:
+        return self._store.get_chat(cid)
+
+    def new_chat(self) -> dict:
+        return self._store.new_chat(self._engine.name)
+
+    def delete_chat(self, cid: str) -> bool:
+        if self._engine.gen and self._engine.gen["chat"] == cid and self._engine.busy:
+            self._engine.stop()
+        c = self._store.get_chat(cid)
+        for m in (c or {}).get("messages", []):
+            for iid in m.get("images", []):
+                self._img.delete(iid)
+        return self._store.delete_chat(cid)
+
+    def rename_chat(self, cid: str, title: str) -> bool:
+        c = self._store.get_chat(cid)
+        if not c:
+            return False
+        c["title"] = (title.strip() or "New chat")[:80]
+        c["title_set"] = True
+        self._store.save_chat(c, touch=False)
+        return True
+
+    def clear_chats(self) -> int:
+        n = 0
+        for c in self._store.list_chats():
+            n += self._store.delete_chat(c["id"])
+        return n
+
+    def send(self, cid: str, text: str) -> dict:
+        text = (text or "").strip()
+        if not text:
+            return {"error": "empty"}
+        chat = self._store.get_chat(cid) or self._store.new_chat(self._engine.name)
+        return self._ask(chat, chat["messages"], text)
+
+    def edit(self, cid: str, index: int, text: str) -> dict:
+        """Replace the user's message number `index` and everything after it, then answer again."""
+        chat = self._store.get_chat(cid)
+        text = (text or "").strip()
+        if not chat or not text or not (0 <= index < len(chat["messages"])) or chat["messages"][index]["role"] != "user":
+            return {"error": "cannot edit that message"}
+        return self._ask(chat, chat["messages"][:index], text)
+
+    def regenerate(self, cid: str) -> dict:
+        chat = self._store.get_chat(cid)
+        if not chat or not chat["messages"]:
+            return {"error": "nothing to regenerate"}
+        msgs = chat["messages"]
+        while msgs and msgs[-1]["role"] != "user":
+            msgs = msgs[:-1]
+        if not msgs:
+            return {"error": "nothing to regenerate"}
+        return self._ask(chat, msgs[:-1], msgs[-1]["text"])
+
+    def _ask(self, chat: dict, before: list, text: str) -> dict:
+        if self._engine.busy or self._img.busy:
+            return {"error": "Ovid is still answering."}
+        s = self._store.settings()
+        want = images.parse_request(text, s["img_auto"])
+        if want is not None:
+            now = time.time()
+            msgs = list(before) + [{"role": "user", "text": text, "ts": now},
+                                   {"role": "assistant", "text": "", "ts": now, "pending": True}]
+            r = self._img.start(chat["id"], len(msgs) - 1, want, s, self._engine.device or pick_device(s["device"]))
+            if r.get("error"):
+                return r
+            self._active = self._img
+            chat["messages"] = msgs
+            self._store.save_chat(chat)
+            return {"ok": True, "chat": chat, "gid": r["gid"]}
+        self._active = self._engine
+        history = []
+        for u, a in zip(before[0::2], before[1::2]):
+            if u["role"] == "user" and a["role"] == "assistant" and a.get("text") and not a.get("images"):
+                history.append((u["text"], a["text"], a.get("note_text")))
+        now = time.time()
+        msgs = list(before) + [{"role": "user", "text": text, "ts": now},
+                               {"role": "assistant", "text": "", "ts": now, "pending": True}]
+        chat["messages"], chat["model"] = msgs, self._engine.name
+        r = self._engine.start(chat["id"], len(msgs) - 1, history, text, s)
+        if r.get("error"):
+            return r
+        self._store.save_chat(chat)
+        return {"ok": True, "chat": chat, "gid": r["gid"]}
+
+    def stop(self) -> bool:
+        self._engine.stop()
+        self._img.stop()
+        return True
+
+    def poll(self) -> dict:
+        """Called by the page ~15x per second while Ovid is answering."""
+        g = self._img.job if self._active is self._img else self._engine.gen
+        if g is None:
+            return {"gen": None, "speaking": self._speaker.speaking()}
+        out = dict(g)
+        if g["done"] and not g.get("_saved"):
+            g["_saved"] = True
+            self._finish(g)
+        return {"gen": {k: v for k, v in out.items() if not k.startswith("_")}, "speaking": self._speaker.speaking()}
+
+    def _finish(self, g: dict) -> None:
+        chat = self._store.get_chat(g["chat"])
+        if not chat or g["i"] >= len(chat["messages"]):
+            return
+        m = chat["messages"][g["i"]]
+        m.pop("pending", None)
+        m["text"] = g["text"] if not g["error"] else (g["text"] or "")
+        m["error"] = g["error"]
+        m["stopped"] = g["stopped"]
+        m["note"] = g["note"]
+        m["note_text"] = g["note"]["text"] if g["note"] else None
+        m["stats"] = g["stats"]
+        m["checks"] = g.get("checks") or []
+        if g.get("kind") == "image":
+            m["images"], m["prompt"] = g["images"], g["prompt"]
+            if g["error"] or g["stopped"] or not g["images"]:
+                m["text"] = "" if g["stopped"] else m["text"]
+        s = self._store.settings()
+        smart_for = None
+        if chat["title"] == "New chat" and not chat.get("title_set"):
+            first = next((x["text"] for x in chat["messages"] if x["role"] == "user"), "")
+            if s["auto_title"]:
+                chat["title"] = titles.make_title(first, m["text"], (g["note"]["kind"], g["note"]["head"]) if g["note"] else None,
+                                                  g.get("prompt") if g.get("kind") == "image" else None)
+                chat["title_auto"] = True
+                smart_for = (first, m["text"], chat["title"]) if s["smart_title"] and g.get("kind") != "image" else None
+            else:
+                chat["title"] = (first[:46] + ("…" if len(first) > 46 else "")) or "New chat"
+        self._store.save_chat(chat)
+        if smart_for and self._engine.stage == "qwen":
+            threading.Thread(target=self._smart_title, args=(chat["id"], *smart_for), daemon=True).start()
+        if self._store.settings()["auto_speak"] and m["text"] and not g["error"]:
+            self.speak(m["text"])
+
+    def _smart_title(self, cid: str, q: str, a: str, rule_title: str) -> None:
+        """Let Qwen write a nicer title, unless you renamed the chat in the meantime."""
+        try:
+            with self._engine._busy:
+                t = self._engine.model.title(q, a)
+            c = self._store.get_chat(cid)
+            if t and c and not c.get("title_set") and c["title"] == rule_title:
+                c["title"] = t
+                self._store.save_chat(c, touch=False)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ names, pins
+    def rename_model(self, file: str, name: str) -> dict:
+        names = dict(self._store.settings().get("model_names") or {})
+        name = (name or "").strip()[:60]
+        if name:
+            names[file] = name
+        else:
+            names.pop(file, None)
+        self._store.set_settings({"model_names": names})
+        return {"ok": True, "models": self._engine.models()}
+
+    def pin_chat(self, cid: str, pinned: bool = True) -> bool:
+        c = self._store.get_chat(cid)
+        if not c:
+            return False
+        c["pinned"] = bool(pinned)
+        self._store.save_chat(c, touch=False)
+        return True
+
+    def export_chat(self, cid: str) -> dict:
+        c = self._store.get_chat(cid)
+        if not c:
+            return {"error": "no such chat"}
+        lines = [f"# {c['title']}", ""]
+        for m in c["messages"]:
+            who = "**You**" if m["role"] == "user" else "**Ovid**"
+            lines += [f"{who}: {m['text']}", ""]
+            if m.get("images"):
+                lines += [f"*[image: {m.get('prompt', '')}]*", ""]
+            if m.get("note"):
+                lines += [f"> library: {m['note']['head']}", ""]
+        d = Path.home() / "Downloads"
+        d = d if d.exists() else Path.home()
+        safe = re.sub(r"[^A-Za-z0-9 _-]+", "", c["title"]).strip().replace(" ", "-") or "chat"
+        path = d / f"ovid-{safe}.md"
+        path.write_text("\n".join(lines), encoding="utf8")
+        return {"path": str(path)}
+
+    # ------------------------------------------------------------------ speak / copy
+    def voices(self) -> list[dict]:
+        return self._speaker.voices()
+
+    def speak(self, text: str) -> dict:
+        s = self._store.settings()
+        return self._speaker.speak(text, s["voice"], s["rate"])
+
+    def stop_speaking(self) -> bool:
+        self._speaker.stop()
+        return True
+
+    def copy(self, text: str) -> bool:
+        cmds = {"darwin": [["pbcopy"]], "win32": [["clip"]]}.get(sys.platform,
+                                                               [["wl-copy"], ["xclip", "-selection", "clipboard"]])
+        for c in cmds:
+            if shutil.which(c[0]):
+                subprocess.run(c, input=text.encode("utf8"), check=False)
+                return True
+        return False
+
+    def reveal(self, what: str = "data") -> bool:
+        target = {"data": ROOT / "data", "library": ROOT / "data" / "library", "checkpoints": CKPT,
+                  "images": self._store.root / "images"}.get(what, ROOT)
+        opener = {"darwin": "open", "win32": "explorer"}.get(sys.platform, "xdg-open")
+        if shutil.which(opener):
+            subprocess.Popen([opener, str(target)])
+            return True
+        return False
+
+    # ------------------------------------------------------------------ images
+    def image(self, iid: str, thumb: bool = False) -> str | None:
+        return self._img.data_url(iid, bool(thumb))
+
+    def gallery(self) -> list[dict]:
+        """Every picture you have made, newest first, with the words that made it and the chat it lives in."""
+        out = []
+        for c in self._store.list_chats():
+            full = self._store.get_chat(c["id"]) or {}
+            for i, m in enumerate(full.get("messages", [])):
+                for iid in m.get("images", []):
+                    if self._img.path(iid):
+                        out.append({"id": iid, "prompt": m.get("prompt", ""), "chat": c["id"], "chat_title": c["title"],
+                                    "ts": m.get("ts") or c["updated"], "index": i})
+        return sorted(out, key=lambda x: -x["ts"])
+
+    def image_delete(self, iid: str) -> dict:
+        self._img.delete(iid)
+        for c in self._store.list_chats():
+            full = self._store.get_chat(c["id"]) or {}
+            changed = False
+            for m in full.get("messages", []):
+                if iid in m.get("images", []):
+                    m["images"] = [x for x in m["images"] if x != iid]
+                    changed = True
+            if changed:
+                self._store.save_chat(full, touch=False)
+        return {"ok": True}
+
+    def image_save(self, iid: str) -> dict:
+        p = self._img.path(iid)
+        if not p:
+            return {"error": "That image is gone."}
+        d = Path.home() / "Downloads"
+        d = d if d.exists() else Path.home()
+        out = d / f"ovid-image-{iid}{p.suffix}"
+        shutil.copyfile(p, out)
+        return {"path": str(out)}
+
+    def image_options(self) -> dict:
+        return {"backends": [{"id": k, "label": v["label"], "model": v["model"], "url": v["url"]} for k, v in images.BACKENDS.items()],
+                "local_models": [{"id": i, "label": l} for i, l in images.LOCAL_MODELS],
+                "presets": [{"id": k, "label": v[0], "text": v[1]} for k, v in images.PRESETS.items()]}
+
+    def image_test(self) -> dict:
+        return self._img.test(self._store.settings())
+
+    # ------------------------------------------------------------------ library
+    def lib_search(self, query: str) -> dict:
+        lib = self._engine.library()
+        if lib is None:
+            return {"error": self._engine.lib_error or "The library is not built yet (Train tab, Data)."}
+        hits = []
+        for h in lib.search(query, k=6):
+            hits.append({"id": h.entry.id, "kind": h.entry.kind, "head": h.entry.head, "source": h.entry.source,
+                         "score": round(h.score, 1), "coverage": round(h.coverage, 2), "used": h.ok(),
+                         "matched": h.matched, "body": h.entry.body})
+        chosen = lib.retrieve(query)
+        return {"hits": hits, "persona": lib.persona_like(query), "chosen": chosen.entry.id if chosen else None,
+                "total": len(lib.entries)}
+
+    def _notes_file(self) -> Path:
+        from .. import library
+        return library.LIBRARY_DIR / "my_notes.txt"
+
+    def notes(self) -> list[dict]:
+        from .. import library
+        out = []
+        library.LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+        for f in sorted(library.LIBRARY_DIR.glob("*.txt")):
+            entries = []
+            for i, (meta, body, _) in enumerate(library.parse_notes(f.read_text(encoding="utf8"), f.stem)):
+                entries.append({"idx": i, "title": meta.get("title", ""), "kind": meta.get("kind", "note"),
+                                "tags": meta.get("tags", ""), "source": meta.get("source", ""),
+                                "q": meta.get("q", ""), "text": body})
+            out.append({"file": f.name, "editable": f.name == "my_notes.txt", "entries": entries})
+        if not any(f["file"] == "my_notes.txt" for f in out):
+            out.insert(0, {"file": "my_notes.txt", "editable": True, "entries": []})
+        return out
+
+    def _write_notes(self, entries: list[dict]) -> None:
+        blocks = []
+        for e in entries:
+            head = [f"title: {e['title'].strip()}", f"kind: {e.get('kind') or 'note'}"]
+            for k in ("tags", "source", "q"):
+                if (e.get(k) or "").strip():
+                    head.append(f"{k}: {e[k].strip()}")
+            blocks.append("\n".join(head) + "\n\n" + e["text"].strip())
+        f = self._notes_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("\n===\n".join(blocks) + "\n", encoding="utf8")
+        self._engine.reset_library()
+
+    def note_save(self, note: dict) -> dict:
+        mine = next(f for f in self.notes() if f["file"] == "my_notes.txt")["entries"]
+        if not (note.get("title") or "").strip() or not (note.get("text") or "").strip():
+            return {"error": "A note needs a title and some text."}
+        idx = note.get("idx")
+        clean = {k: (note.get(k) or "").replace("\n===", "\n ==").strip() for k in ("title", "kind", "tags", "source", "q", "text")}
+        clean["kind"] = clean["kind"] if clean["kind"] in ("note", "fact", "opinion", "essay") else "note"
+        clean["title"] = clean["title"].replace("\n", " ")
+        if idx is None or idx >= len(mine):
+            mine.append(clean)
+        else:
+            mine[idx] = clean
+        self._write_notes(mine)
+        return {"ok": True, "notes": self.notes()}
+
+    def note_delete(self, idx: int) -> dict:
+        mine = next(f for f in self.notes() if f["file"] == "my_notes.txt")["entries"]
+        if 0 <= idx < len(mine):
+            del mine[idx]
+            self._write_notes(mine)
+        return {"ok": True, "notes": self.notes()}
+
+    # ------------------------------------------------------------------ training
+    def _data_status(self) -> dict:
+        from .. import library
+        raw = (RAW / "ovid").exists() and any((RAW / "ovid").glob("*.xml"))
+        prepared = (PROCESSED / "tokenizer.json").exists() and (PROCESSED / "meta.json").exists()
+        return {"downloaded": raw, "prepared": prepared, "library": library.INDEX_FILE.exists(),
+                "checkpoints": [m["file"] for m in self._engine.models()]}
+
+    def train_options(self) -> dict:
+        presets = []
+        for name, p in PRESETS.items():
+            presets.append({"name": name, "params_m": round(_params_m({"vocab_size": 4096, **p}), 1),
+                            "layers": p["n_layer"], "heads": p["n_head"], "width": p["n_embd"], "context": p["block_size"]})
+        devs = ["auto", "cpu"]
+        if torch.backends.mps.is_available():
+            devs.insert(1, "mps")
+        if torch.cuda.is_available():
+            devs.insert(1, "cuda")
+        ok, why = Q.available()
+        qwen = {"installed": ok, "why": why,
+                "bases": [{"id": i, "label": l, "billions": b, "license": lic, "gb": gb, "cached": Q.is_cached(i)}
+                          for i, l, b, lic, gb in Q.BASES],
+                "adapters": [d.name for d in Q.adapters() if not d.name.endswith(".training")],
+                "data_ready": (RAW / "ovid").exists() and any((RAW / "ovid").glob("*.xml"))}
+        return {"presets": presets, "devices": devs, "data": self._data_status(), "demo": DEMO, "qwen": qwen,
+                "current_device": str(pick_device("auto"))}
+
+    @staticmethod
+    def _num(p: dict, key: str, default, kind=float, lo=None, hi=None):
+        try:
+            v = kind(p.get(key, default))
+        except (TypeError, ValueError):
+            v = default
+        if lo is not None:
+            v = max(lo, v)
+        if hi is not None:
+            v = min(hi, v)
+        return v
+
+    def _build(self, p: dict) -> tuple[list[list[str]], str, str]:
+        """-> (commands, title, error)"""
+        n = self._num
+        mode = p.get("mode", "chat")
+        if mode == "download":
+            return [jobs.python_cmd("download")], "Download data", ""
+        if mode == "prepare":
+            return [jobs.python_cmd("prepare")], "Prepare data", ""
+        if mode == "library":
+            return [jobs.python_cmd("library", "build")], "Build library", ""
+        if mode in ("qwen_download", "qwen_train"):
+            return self._build_qwen(p, mode)
+        preset = p.get("preset", "small")
+        if preset not in PRESETS:
+            return [], "", f"unknown preset {preset}"
+        device = p.get("device", "auto")
+        precision = p.get("precision", "auto")
+        if device not in ("auto", "cpu", "mps", "cuda") or precision not in ("auto", "fp32", "bf16", "fp16"):
+            return [], "", "bad device or precision"
+        common = ["--device", device, "--precision", precision, "--batch-size", str(n(p, "batch_size", 32, int, 1, 512)),
+                  "--grad-accum", str(n(p, "grad_accum", 1, int, 1, 64)), "--lr", str(n(p, "lr", 1e-3, float, 1e-6, 1)),
+                  "--warmup", str(n(p, "warmup", 0.03, float, 0, 0.5)), "--log-every", str(n(p, "log_every", 50, int, 1, 5000)),
+                  "--seed", str(n(p, "seed", 1337, int, 0, 10**9))]
+        if n(p, "block_size", 0, int, 0, 4096):
+            common += ["--block-size", str(n(p, "block_size", 0, int, 0, 4096))]
+        if n(p, "max_minutes", 0, float, 0, 10**5):
+            common += ["--max-minutes", str(n(p, "max_minutes", 0, float, 0, 10**5))]
+        if n(p, "replicas", 1, int, 1, 8) > 1:
+            common += ["--replicas", str(n(p, "replicas", 1, int, 1, 8)), "--sync-every", str(n(p, "sync_every", 50, int, 1, 5000))]
+            if p.get("avg_params_only"):
+                common += ["--avg-params-only"]
+        pre_steps, sft_steps = n(p, "pretrain_steps", 6000, int, 1, 10**7), n(p, "sft_steps", 2500, int, 1, 10**7)
+        cmds: list[list[str]] = []
+        title = ""
+        if mode in ("pretrain", "both"):
+            if not (PROCESSED / "meta.json").exists() and not DEMO:
+                return [], "", "The data is not prepared yet. Run Download and Prepare first."
+            c = jobs.python_cmd("train", "--preset", preset, "--stage", "pretrain", "--steps", str(pre_steps),
+                                "--eval-every", str(n(p, "eval_every", 500, int, 1, 10**6)), *common)
+            if p.get("resume"):
+                c.append("--resume")
+            cmds.append(c)
+            title = f"Pretrain {preset}"
+        if mode in ("chat", "both"):
+            if mode == "chat" and not (CKPT / f"{preset}_pretrain.pt").exists() and not DEMO:
+                return [], "", f"No pre-trained {preset} model yet. Use 'Pretrain' (or 'Pretrain + chat') first."
+            c = jobs.python_cmd("retrain", "--preset", preset, "--steps", str(sft_steps), "--no-demo",
+                                "--eval-every", str(n(p, "eval_every_chat", 250, int, 1, 10**6)), *common)
+            if p.get("from_sft"):
+                c.append("--from-sft")
+            if p.get("skip_prepare"):
+                c.append("--skip-prepare")
+            if not p.get("library", True):
+                c.append("--no-library")
+            else:
+                c += ["--library-holdout", str(n(p, "library_holdout", 0.1, float, 0, 0.5))]
+            if n(p, "sft_holdout", 0.0, float, 0, 0.5) > 0:
+                c += ["--holdout", str(n(p, "sft_holdout", 0.0, float, 0, 0.5))]
+            cmds.append(c)
+            title = f"Chat fine-tune {preset}" if mode == "chat" else f"Pretrain + chat {preset}"
+        if not cmds:
+            return [], "", f"unknown mode {mode}"
+        if DEMO:
+            cmds = [[sys.executable, "-u", str(Path(__file__).with_name("fake_train.py")), "300",
+                     "pretrain" if "--stage" in c else "sft"] for c in cmds]
+        return cmds, title, ""
+
+    def _build_qwen(self, p: dict, mode: str) -> tuple[list[list[str]], str, str]:
+        n = self._num
+        base = str(p.get("base") or Q.BASES[1][0]).strip()
+        if not base or base.startswith("-") or len(base) > 200:
+            return [], "", "choose a base model"
+        label = next((l for i, l, *_ in Q.BASES if i == base), Path(base).name)
+        ok, why = Q.available()
+        if not ok and not DEMO:
+            return [], "", why
+        if mode == "qwen_download":
+            if DEMO:
+                return [[sys.executable, "-c", "print('demo: pretending to download a model')"]], f"Download {label}", ""
+            return [jobs.python_cmd("qwen", "download", "--base", base)], f"Download {label}", ""
+        if not Q.is_cached(base) and not DEMO:
+            return [], "", f"{label} is not downloaded yet. Press Download first."
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(p.get("name") or "")).strip("-.")[:60]
+        c = jobs.python_cmd("qwen", "train", "--base", base, "--steps", str(n(p, "steps", 400, int, 1, 10**6)),
+                            "--lr", str(n(p, "lr", 2e-4, float, 1e-7, 1)), "--warmup", str(n(p, "warmup", 0.05, float, 0, 0.5)),
+                            "--batch-size", str(n(p, "batch_size", 2, int, 1, 64)), "--grad-accum", str(n(p, "grad_accum", 8, int, 1, 256)),
+                            "--max-len", str(n(p, "max_len", 640, int, 64, 8192)), "--rank", str(n(p, "rank", 16, int, 1, 512)),
+                            "--alpha", str(n(p, "alpha", 32, float, 0.1, 2048)), "--dropout", str(n(p, "dropout", 0.05, float, 0, 0.5)),
+                            "--eval-every", str(n(p, "eval_every", 100, int, 1, 10**6)), "--log-every", str(n(p, "log_every", 10, int, 1, 10**4)),
+                            "--val-frac", str(n(p, "val_frac", 0.05, float, 0.01, 0.4)), "--seed", str(n(p, "seed", 1337, int, 0, 10**9)))
+        dev, prec = p.get("device", "auto"), p.get("precision", "auto")
+        if dev not in ("auto", "cpu", "mps", "cuda") or prec not in ("auto", "bf16", "fp32"):
+            return [], "", "bad device or precision"
+        c += ["--device", dev, "--precision", prec, "--targets", "attention" if p.get("targets") == "attention" else "all"]
+        if name:
+            c += ["--name", name]
+        if n(p, "max_minutes", 0, float, 0, 10**5):
+            c += ["--max-minutes", str(n(p, "max_minutes", 0, float, 0, 10**5))]
+        if p.get("grad_checkpoint"):
+            c.append("--grad-checkpoint")
+        if not p.get("library", True):
+            c.append("--no-library")
+        else:
+            c += ["--library-holdout", str(n(p, "library_holdout", 0.1, float, 0, 0.5))]
+        if p.get("dialogue"):
+            c.append("--dialogue")
+        if n(p, "max_repeats", 4.0, float, 0, 1000) != 4.0:
+            c += ["--max-repeats", str(n(p, "max_repeats", 4.0, float, 0, 1000))]
+        if p.get("rebuild_data"):
+            c.append("--rebuild-data")
+        if p.get("from_adapter"):
+            src = Path(str(p["from_adapter"])).name
+            if not (CKPT / src).is_dir():
+                return [], "", f"no fine-tune called {src} to continue from"
+            c += ["--from-adapter", src]
+        if DEMO:
+            c = [sys.executable, "-u", str(Path(__file__).with_name("fake_train.py")), "300", "sft"]
+        return [c], f"Fine-tune {label}", ""
+
+    def train_preview(self, p: dict) -> dict:
+        cmds, title, err = self._build(p)
+        if err:
+            return {"error": err}
+        shown = [" ".join(["python", "-m", "ovid"] + c[4:]) if not DEMO else " ".join(c) for c in cmds]
+        return {"title": title, "commands": shown}
+
+    def train_start(self, p: dict) -> dict:
+        with self._lock:
+            if self._job and self._job.status == "running":
+                return {"error": "A job is already running. Stop it first."}
+            cmds, title, err = self._build(p)
+            if err:
+                return {"error": err}
+            job = jobs.Job(p.get("mode", "chat"), title, cmds)
+            job.preset = "qwen" if str(p.get("mode", "")).startswith("qwen") else p.get("preset", "")
+            self._job = job.start()
+            threading.Thread(target=self._watch, args=(job,), daemon=True).start()
+            return {"id": job.id}
+
+    def _watch(self, job: jobs.Job) -> None:
+        job._thread.join()
+        self._store.save_run(job.summary())
+        self._engine._meta.clear()                                # new checkpoints: re-read their headers
+
+    def train_poll(self, jid: str = "", points: int = 0, evals: int = 0, lines: int = 0) -> dict | None:
+        j = self._job
+        if j is None or (jid and j.id != jid):
+            return None
+        return j.snapshot(points, evals, lines)
+
+    def train_stop(self) -> bool:
+        if self._job and self._job.status == "running":
+            self._job.stop()
+            return True
+        return False
+
+    def train_runs(self) -> list[dict]:
+        return self._store.list_runs()
+
+    def train_run(self, rid: str) -> dict | None:
+        return self._store.get_run(rid)
+
+    def train_delete_run(self, rid: str) -> bool:
+        self._store.delete_run(rid)
+        return True

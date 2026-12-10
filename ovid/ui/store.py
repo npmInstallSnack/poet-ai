@@ -1,0 +1,143 @@
+"""Everything the app remembers between runs lives in data/app/ (gitignored): chats, settings, training runs."""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from ..paths import DATA
+
+APP = DATA / "app"
+CHATS = APP / "chats"
+RUNS = APP / "runs"
+for _d in (APP, CHATS, RUNS):
+    _d.mkdir(parents=True, exist_ok=True)
+
+DEFAULTS = {
+    "theme": "system",          # system | light | dark
+    "model": "",                # checkpoint file name, e.g. medium_sft.pt
+    "temperature": 0.7, "top_k": 40, "top_p": 0.95, "repetition": 1.1,
+    "max_len": 220, "memory": 6, "library": True,
+    "auto_speak": False, "voice": "", "rate": 175,
+    "device": "auto", "sidebar": True,
+    # images (optional): see ovid/ui/images.py
+    "img_backend": "local", "img_model": "stabilityai/sd-turbo", "img_url": "", "img_key": "",
+    "img_steps": 0, "img_guidance": -1.0, "img_size": 512, "img_negative": "",
+    "img_auto": True,       # "draw me ..." in the chat box makes an image (/image always does)
+    "img_preset": "fresco", "img_custom": "",         # picture style: a preset plus your own words on top
+    # personal
+    "user_name": "", "custom_chat": "",               # what Ovid calls you; extra instructions layered on the built-in ones
+    "auto_title": True, "smart_title": True,          # name chats from their content (smart = let Qwen polish it)
+    "model_names": {},                                # your own display names for models: {file: name}
+    # look and feel
+    "text_size": 1.0, "reading_font": "serif", "motion": "system",   # motion: system | full | reduced
+}
+
+
+def _write(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)      # someone may have deleted the folder while the app was open
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf8")
+    os.replace(tmp, path)                       # atomic: a crash never leaves half a chat behind
+
+
+class Store:
+    def __init__(self, root: Path | None = None):
+        self.root = root or APP
+        self.chats = self.root / "chats"
+        self.runs = self.root / "runs"
+        for d in (self.root, self.chats, self.runs):
+            d.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+
+    # settings --------------------------------------------------------------------------
+    def settings(self) -> dict:
+        f = self.root / "settings.json"
+        s = dict(DEFAULTS)
+        if f.exists():
+            try:
+                s.update(json.loads(f.read_text(encoding="utf8")))
+            except json.JSONDecodeError:
+                pass
+        return s
+
+    def set_settings(self, patch: dict) -> dict:
+        with self._lock:
+            s = self.settings()
+            for k, v in patch.items():
+                if k in DEFAULTS:
+                    s[k] = type(DEFAULTS[k])(v) if not isinstance(DEFAULTS[k], bool) else bool(v)
+            _write(self.root / "settings.json", s)
+            return s
+
+    # chats -----------------------------------------------------------------------------
+    def new_chat(self, model: str = "") -> dict:
+        now = time.time()
+        chat = {"id": uuid.uuid4().hex[:12], "title": "New chat", "created": now, "updated": now,
+                "model": model, "messages": []}
+        self.save_chat(chat)
+        return chat
+
+    def save_chat(self, chat: dict, touch: bool = True) -> None:
+        if touch:                                    # touch=False: renaming or pinning must not reorder the sidebar
+            chat["updated"] = time.time()
+        with self._lock:
+            _write(self.chats / f"{chat['id']}.json", chat)
+
+    def get_chat(self, cid: str) -> dict | None:
+        f = self.chats / f"{Path(cid).name}.json"
+        if not f.exists():
+            return None
+        try:
+            return json.loads(f.read_text(encoding="utf8"))
+        except json.JSONDecodeError:
+            return None
+
+    def list_chats(self) -> list[dict]:
+        out = []
+        for f in self.chats.glob("*.json"):
+            try:
+                c = json.loads(f.read_text(encoding="utf8"))
+            except json.JSONDecodeError:
+                continue
+            last = next((m["text"] for m in reversed(c.get("messages", [])) if m.get("text")), "")
+            out.append({"id": c["id"], "title": c.get("title", "New chat"), "updated": c.get("updated", 0),
+                        "created": c.get("created", 0), "preview": last[:90], "n": len(c.get("messages", [])),
+                        "model": c.get("model", ""), "pinned": bool(c.get("pinned")),
+                        "images": sum(len(m.get("images", [])) for m in c.get("messages", []))})
+        return sorted(out, key=lambda c: -c["updated"])
+
+    def delete_chat(self, cid: str) -> bool:
+        f = self.chats / f"{Path(cid).name}.json"
+        if f.exists():
+            f.unlink()
+            return True
+        return False
+
+    # training runs ---------------------------------------------------------------------
+    def save_run(self, run: dict) -> None:
+        with self._lock:
+            _write(self.runs / f"{run['id']}.json", run)
+
+    def get_run(self, rid: str) -> dict | None:
+        f = self.runs / f"{Path(rid).name}.json"
+        return json.loads(f.read_text(encoding="utf8")) if f.exists() else None
+
+    def list_runs(self) -> list[dict]:
+        out = []
+        for f in self.runs.glob("*.json"):
+            try:
+                r = json.loads(f.read_text(encoding="utf8"))
+            except json.JSONDecodeError:
+                continue
+            out.append({k: r.get(k) for k in ("id", "title", "kind", "status", "started", "ended", "preset",
+                                              "final", "cmd")})
+        return sorted(out, key=lambda r: -(r.get("started") or 0))
+
+    def delete_run(self, rid: str) -> None:
+        f = self.runs / f"{Path(rid).name}.json"
+        if f.exists():
+            f.unlink()

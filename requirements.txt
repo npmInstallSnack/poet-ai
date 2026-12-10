@@ -1,0 +1,5 @@
+torch>=2.2
+tokenizers>=0.19
+numpy>=1.26
+certifi
+pywebview>=5.0; platform_system != 'Linux'

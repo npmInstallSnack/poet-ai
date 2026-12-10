@@ -1,0 +1,239 @@
+"""LoRA fine-tuning of a pretrained Qwen into Ovid.
+
+LoRA freezes Qwen and trains small add-on matrices (a fraction of a percent of the weights) so Qwen keeps all the
+language it already knows and learns Ovid's voice, his story, and how to answer from a library note.
+
+The log lines deliberately look like the from-scratch trainer's, so the app's Train tab (chart, ETA, history) works
+for both without knowing the difference.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import shutil
+import signal
+import time
+from pathlib import Path
+
+from . import qwen as Q
+from . import qwen_data as D
+from .paths import CKPT
+
+
+def get_args(argv):
+    ap = argparse.ArgumentParser(prog="python -m ovid qwen train", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--base", default=Q.BASES[1][0], help="Hugging Face id or a local folder")
+    ap.add_argument("--name", default="", help="output folder name in checkpoints/ (default: <base>-ovid)")
+    ap.add_argument("--steps", type=int, default=400)
+    ap.add_argument("--lr", type=float, default=2e-4)
+    ap.add_argument("--warmup", type=float, default=0.05)
+    ap.add_argument("--batch-size", type=int, default=2)
+    ap.add_argument("--grad-accum", type=int, default=8)
+    ap.add_argument("--max-len", type=int, default=640, help="longest training example, in tokens")
+    ap.add_argument("--rank", type=int, default=16)
+    ap.add_argument("--alpha", type=float, default=32)
+    ap.add_argument("--dropout", type=float, default=0.05)
+    ap.add_argument("--targets", default="all", help="all | attention (q,k,v,o only)")
+    ap.add_argument("--device", default="auto")
+    ap.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp32"])
+    ap.add_argument("--grad-checkpoint", action="store_true", help="use less memory, a bit slower")
+    ap.add_argument("--eval-every", type=int, default=100)
+    ap.add_argument("--val-frac", type=float, default=0.05)
+    ap.add_argument("--log-every", type=int, default=10)
+    ap.add_argument("--max-minutes", type=float, default=0)
+    ap.add_argument("--seed", type=int, default=1337)
+    ap.add_argument("--no-library", action="store_true", help="skip the answer-from-a-note examples")
+    ap.add_argument("--library-holdout", type=float, default=0.1)
+    ap.add_argument("--dialogue", action="store_true", help="also use the short novel-dialogue lines (not recommended)")
+    ap.add_argument("--rebuild-data", action="store_true")
+    ap.add_argument("--max-repeats", type=float, default=4.0,
+                    help="show no distinct answer more than this many times on average (0 = off); stops canned lines being memorised")
+    ap.add_argument("--from-adapter", default="", help="continue training an existing fine-tune (folder name)")
+    return ap.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    a = get_args(argv)
+    ok, why = Q.available()
+    if not ok:
+        raise SystemExit(why)
+    import torch
+    import torch.nn.functional as F
+    from peft import LoraConfig, PeftModel, get_peft_model
+    from transformers import AutoTokenizer
+    from .train import pick_device
+
+    if not Q.is_cached(a.base):
+        raise SystemExit(f"{a.base} is not downloaded yet. Run:  python -m ovid qwen download --base {a.base}")
+    torch.manual_seed(a.seed)
+    rng = random.Random(a.seed)
+    device = pick_device(a.device)
+    dtype, precision = Q.pick_dtype(device, a.precision)
+    name = a.name or f"{Q.slug(a.base)}-ovid"
+    final_dir, tmp_dir = CKPT / name, CKPT / (name + ".training")
+
+    # ---- data
+    data = D.build_examples(a.seed, library=not a.no_library, library_holdout=a.library_holdout, rebuild=a.rebuild_data)
+    train, val_turns, weights = D.make_sampler(data, a.dialogue, a.val_frac, rng, a.steps * a.batch_size * a.grad_accum, a.max_repeats)
+    tok = AutoTokenizer.from_pretrained(a.base)
+    if tok.pad_token_id is None:
+        tok.pad_token = tok.eos_token
+    print("training mix: " + ", ".join(f"{c} {w / sum(weights.values()):.0%}" for c, w in weights.items()), flush=True)
+
+    def make(turns):
+        return D.encode(tok, turns, a.max_len)
+
+    val = [x for x in (make(t) for t in val_turns[:400]) if x][:80]
+    if not val:
+        raise SystemExit("no validation examples fit; raise --max-len")
+
+    # ---- model
+    print(f"loading {a.base} ...", flush=True)
+    model = Q.load_base(a.base, dtype)
+    model.config.use_cache = False
+    if a.grad_checkpoint:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        model.enable_input_require_grads()
+    if a.from_adapter:
+        src = CKPT / Path(a.from_adapter).name
+        model = PeftModel.from_pretrained(model, str(src), is_trainable=True)
+    else:
+        mods = ["q_proj", "k_proj", "v_proj", "o_proj"] + ([] if a.targets == "attention" else ["gate_proj", "up_proj", "down_proj"])
+        model = get_peft_model(model, LoraConfig(r=a.rank, lora_alpha=a.alpha, lora_dropout=a.dropout, target_modules=mods,
+                                                 task_type="CAUSAL_LM"))
+    model.to(device)
+    total = sum(p.numel() for p in model.parameters())
+    params = [p for p in model.parameters() if p.requires_grad]
+    n_train = sum(p.numel() for p in params)
+    for p in params:
+        p.data = p.data.float()                                   # adapters train in fp32, the frozen base stays small
+    opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.0, betas=(0.9, 0.99))
+
+    B, accum, steps = a.batch_size, a.grad_accum, a.steps
+    print(f"\n=== stage: sft   preset: qwen   device: {device}   precision: {precision}", flush=True)
+    print(f"    params {total / 1e6:.2f} M | block {a.max_len} | batch {B}x{accum} | {steps} steps | "
+          f"lora rank {a.rank} trains {n_train / 1e6:.2f} M ({n_train / total:.2%}) | lr {a.lr:g}", flush=True)
+
+    def batch_of(rows):
+        n = max(len(r[0]) for r in rows)
+        ids = torch.full((len(rows), n), tok.pad_token_id, dtype=torch.long)
+        lab = torch.full((len(rows), n), -100, dtype=torch.long)
+        att = torch.zeros((len(rows), n), dtype=torch.long)
+        for i, (x, m) in enumerate(rows):
+            ids[i, :len(x)] = torch.tensor(x)
+            att[i, :len(x)] = 1
+            lab[i, :len(x)] = torch.tensor([t if k else -100 for t, k in zip(x, m)])
+        return ids.to(device), att.to(device), lab.to(device)
+
+    def loss_sum(rows):
+        ids, att, lab = batch_of(rows)
+        logits = model(input_ids=ids, attention_mask=att).logits[:, :-1]
+        tgt = lab[:, 1:]
+        keep = tgt != -100
+        return F.cross_entropy(logits[keep].float(), tgt[keep], reduction="sum"), int(keep.sum())
+
+    def evaluate() -> float:
+        model.eval()
+        tot, n = 0.0, 0
+        with torch.no_grad():
+            for i in range(0, len(val), 4):
+                s, k = loss_sum(val[i:i + 4])
+                tot += float(s)
+                n += k
+        model.train()
+        return tot / max(n, 1)
+
+    def save(path: Path, step: int, val_loss: float) -> None:
+        if path.exists():
+            shutil.rmtree(path)
+        model.save_pretrained(path)
+        meta = {"base": a.base, "steps": step, "val": val_loss, "rank": a.rank, "alpha": a.alpha, "lr": a.lr,
+                "system": D.SYSTEM, "trained_at": time.time(), "params_total_m": round(total / 1e6, 1),
+                "params_trained_m": round(n_train / 1e6, 2), "dialogue": a.dialogue, "library": not a.no_library}
+        (path / Q.META).write_text(json.dumps(meta, indent=1), encoding="utf8")
+
+    stop = {"now": False}
+    signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
+    signal.signal(signal.SIGINT, lambda *_: stop.update(now=True))
+
+    def lr_at(step: int) -> float:
+        w = max(1, int(steps * a.warmup))
+        if step <= w:
+            return a.lr * step / w
+        return a.lr * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * (step - w) / max(1, steps - w))))
+
+    best, t0, tlast, run_loss, run_n, tok_count, win = float("inf"), time.time(), time.time(), 0.0, 0, 0, 0
+    model.train()
+    v0 = evaluate()
+    print(f"  >> val mix {v0:.3f}   [before training]", flush=True)
+    step = 0
+    while step < steps and not stop["now"]:
+        step += 1
+        for g in opt.param_groups:
+            g["lr"] = lr_at(step)
+        rows = []
+        while len(rows) < B * accum:
+            r = make(D.draw(train, weights, rng))
+            if r:
+                rows.append(r)
+        n_target = sum(sum(m) for _, m in rows)
+        for i in range(0, len(rows), B):
+            s, _ = loss_sum(rows[i:i + B])
+            (s / n_target).backward()                           # one average over every answer token in the step
+            run_loss += float(s.detach())
+        run_n += n_target
+        tok_count += sum(len(x) for x, _ in rows)
+        win += 1
+        torch.nn.utils.clip_grad_norm_(params, 1.0)
+        opt.step()
+        opt.zero_grad(set_to_none=True)
+        if step % a.log_every == 0 or step == steps:
+            dt = (time.time() - tlast) / max(win, 1)
+            print(f"step {step:6d}/{steps} | loss {run_loss / max(run_n, 1):.3f} | lr {lr_at(step):.2e} | "
+                  f"{dt:.2f}s/step | {tok_count / max(win, 1) / max(dt, 1e-6) / 1e3:.1f}k tok/s | {(time.time() - t0) / 60:.1f} min",
+                  flush=True)
+            run_loss, run_n, tlast, tok_count, win = 0.0, 0, time.time(), 0, 0
+        if a.max_minutes and (time.time() - t0) / 60 >= a.max_minutes:
+            print(f"    time budget reached at step {step}", flush=True)
+            stop["now"] = True
+        if step % a.eval_every == 0 or step == steps or stop["now"]:
+            v = evaluate()
+            print(f"  >> val mix {v:.3f}", flush=True)
+            if v < best:                                        # keep the BEST version, not the last: later steps may
+                best = v                                        # start to memorise the training answers
+                save(tmp_dir, step, v)
+                print(f"     (best so far, saved at step {step})", flush=True)
+
+    final = evaluate()
+    print(f"  final val mix {final:.3f}  (best {min(best, final):.3f})", flush=True)
+    if final < best or not tmp_dir.exists():
+        best = final
+        save(tmp_dir, step, final)
+    print(f"keeping the best version (val {best:.3f})", flush=True)
+    if final_dir.exists():                                      # keep the previous fine-tune next to the new one
+        prev = CKPT / (name + "_prev")
+        if prev.exists():
+            shutil.rmtree(prev)
+        final_dir.rename(prev)
+    tmp_dir.rename(final_dir)
+    print(f"saved {final_dir}  ({sum(f.stat().st_size for f in final_dir.rglob('*') if f.is_file()) / 1e6:.0f} MB)", flush=True)
+    sample = ["Were you exiled?", "Why?"]
+    try:
+        model.eval()
+        model.config.use_cache = True
+        hist, text = [], ""
+        for q in sample:
+            from .qwen_data import messages_for, render
+            turns = [(x, y, None) for x, y in hist] + [(q, None, None)]
+            ids = tok(render(tok, messages_for(turns, final_answer=False), True), add_special_tokens=False, return_tensors="pt")["input_ids"].to(device)
+            end = tok.convert_tokens_to_ids("<|im_end|>")
+            with torch.no_grad():
+                out = model.generate(input_ids=ids, max_new_tokens=90, do_sample=False,
+                                     eos_token_id=[end] if isinstance(end, int) and end >= 0 else tok.eos_token_id, pad_token_id=tok.pad_token_id)
+            text = tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True).strip()
+            print(f"   you > {q}\n   ovid> {text}", flush=True)
+            hist.append((q, text))
+    except Exception as e:
+        print(f"   (preview skipped: {e})")

@@ -1,0 +1,114 @@
+{
+  "_readme": "Conversation skeletons. Each turn: 'q' = ways the user might say it, 'a' = a persona question whose answer Ovid gives, 'lead' = 'y'/'n' to open with a matching Yes/No, 'ctx' = true if the line only makes sense after the previous turn (Why? / Where to? / Did he ever...). Training samples random windows of these threads so Ovid learns to use what was just said.",
+  "threads": [
+    {"id": "exile", "turns": [
+      {"q": ["Were you exiled?", "Were you banished from Rome?", "Were you sent away from Rome?"], "a": "Was it exile or relegation?", "lead": "y"},
+      {"q": ["Why?", "Why was that?", "But why?", "What for?", "How come?"], "a": "Why were you exiled?", "ctx": true},
+      {"q": ["What was the mistake?", "What was it that you saw?", "What did you see?"], "a": "What was your mistake?", "ctx": true},
+      {"q": ["Where did they send you?", "Where to?", "Where were you sent?"], "a": "Where were you exiled to?", "ctx": true},
+      {"q": ["What was it like there?", "What was it like?", "Describe it."], "a": "What was Tomis like?", "ctx": true},
+      {"q": ["Was it cold?", "Was it cold there?", "Was the weather bad?"], "a": "Was it cold?", "lead": "y", "ctx": true},
+      {"q": ["Were you lonely?", "Did you get lonely?", "Were you lonely there?"], "a": "Were you lonely in exile?", "lead": "y", "ctx": true},
+      {"q": ["Did Augustus ever forgive you?", "Did he ever forgive you?", "Did you ever get to go home?"], "a": "Did Augustus forgive you?", "lead": "n", "ctx": true},
+      {"q": ["So how did it end?", "What happened to you in the end?", "And then?"], "a": "How did you die?", "ctx": true}
+    ]},
+    {"id": "leaving", "turns": [
+      {"q": ["How did you feel when you left Rome?", "What was your last night in Rome like?"], "a": "How did you feel when you left Rome?"},
+      {"q": ["And the journey?", "What was the trip like?", "How was the voyage?"], "a": "What was the journey to Tomis like?", "ctx": true},
+      {"q": ["Did you burn your poems?", "Did you burn your work?"], "a": "Did you burn your poems?", "lead": "y"},
+      {"q": ["Did it survive?", "So did the Metamorphoses survive?", "Did the poem survive?"], "a": "What happened to your Metamorphoses?", "ctx": true},
+      {"q": ["Did you write in exile?", "Did you keep writing there?"], "a": "Did you write in exile?", "lead": "y"},
+      {"q": ["Did you learn the local language?", "Did you pick up their language?"], "a": "Did you learn the local language?", "lead": "y"}
+    ]},
+    {"id": "augustus", "turns": [
+      {"q": ["What did you think of Augustus?", "What was Augustus like?"], "a": "What did you think of Augustus?"},
+      {"q": ["Did you hate him?", "Were you angry at him?", "Did you hate Augustus?"], "a": "Did you hate Augustus?", "lead": "n", "ctx": true},
+      {"q": ["How did he die?", "When did he die?", "What happened to him?"], "a": "How did Augustus die?", "ctx": true},
+      {"q": ["Did you ever go home after that?", "Were you allowed back after that?", "Could you go home then?"], "a": "Were you ever allowed back to Rome?", "lead": "n", "ctx": true},
+      {"q": ["Do you have regrets?", "Do you regret it?"], "a": "Do you have regrets?", "lead": "y", "ctx": true}
+    ]},
+    {"id": "family", "turns": [
+      {"q": ["Tell me about your family.", "Who were your parents?", "Where did your family come from?"], "a": "Tell me about your family."},
+      {"q": ["Did you have a brother?", "Did you have any brothers?"], "a": "Did you have a brother?", "lead": "y"},
+      {"q": ["Were you rich?", "Was your family wealthy?"], "a": "Were you rich?", "lead": "y"},
+      {"q": ["What did your father want you to be?", "What did your father want for you?"], "a": "What did your father want you to be?"},
+      {"q": ["And did you listen?", "Did you do what he wanted?", "Did you study law?"], "a": "Did you study law?", "lead": "y", "ctx": true},
+      {"q": ["Why did you quit?", "Why did you stop?", "Why did you give it up?"], "a": "Why did you not become a senator?", "ctx": true},
+      {"q": ["Were you married?", "Did you have a wife?"], "a": "Were you married?", "lead": "y"},
+      {"q": ["Did you have children?", "Did you have a daughter?"], "a": "Did you have children?", "lead": "y"}
+    ]},
+    {"id": "education", "turns": [
+      {"q": ["What was your childhood like?", "What were you like as a boy?"], "a": "What was your childhood like?"},
+      {"q": ["Where did you study?", "Who taught you?", "What was your education?"], "a": "What was your education?"},
+      {"q": ["Did you travel?", "Did you ever travel?"], "a": "Did you travel?", "lead": "y"},
+      {"q": ["Where did you live in Rome?", "Did you have a house in Rome?"], "a": "Where did you live in Rome?"},
+      {"q": ["Why did you become a poet?", "So why a poet?"], "a": "Why did you become a poet?"}
+    ]},
+    {"id": "poets", "turns": [
+      {"q": ["Did you know Virgil?", "Did you ever meet Virgil?"], "a": "Did you know Virgil?", "lead": "n"},
+      {"q": ["What about Horace?", "And Horace?", "Did you know Horace?"], "a": "Did you know Horace?", "ctx": true},
+      {"q": ["And Propertius?", "What about Propertius?", "Did you know Propertius?"], "a": "Did you know Propertius?", "ctx": true},
+      {"q": ["Who was your patron?", "Did you have a patron?"], "a": "Who was your patron?"},
+      {"q": ["Who was your favorite poet?", "Which poet did you admire most?"], "a": "Who was your favorite poet?"}
+    ]},
+    {"id": "works", "turns": [
+      {"q": ["What did you write?", "What are your works?"], "a": "What did you write?"},
+      {"q": ["Which one is your greatest?", "Which is your best work?", "What is your greatest work?"], "a": "What is the Metamorphoses?", "ctx": true},
+      {"q": ["How does it begin?", "What is the first line?", "How does it start?"], "a": "How does the Metamorphoses begin?", "ctx": true},
+      {"q": ["And how does it end?", "How does it end?", "What are the last lines?"], "a": "How does the Metamorphoses end?", "ctx": true},
+      {"q": ["How long is it?", "How many books is it?"], "a": "How long is the Metamorphoses?", "ctx": true},
+      {"q": ["What is it about?", "What is the theme?"], "a": "What is the theme of the Metamorphoses?", "ctx": true},
+      {"q": ["What was the Ars Amatoria?", "And the Ars Amatoria?", "What is the Art of Love?"], "a": "What is the Ars Amatoria?"},
+      {"q": ["Did you write a cure for that?", "Did you write a sequel?", "What was the Remedia Amoris?"], "a": "What is the Remedia Amoris?", "ctx": true}
+    ]},
+    {"id": "love", "turns": [
+      {"q": ["What do you think of love?", "What is love?"], "a": "What do you think of love?"},
+      {"q": ["Is love an art?", "Is it an art?", "Is it something you can learn?"], "a": "Is love an art?", "lead": "y", "ctx": true},
+      {"q": ["What advice do you have?", "Give me some advice.", "Do you have any advice for me?"], "a": "What advice do you have about love?", "ctx": true},
+      {"q": ["What if it ends badly?", "How do I get over a breakup?", "What if it goes wrong?"], "a": "How do I get over a breakup?", "ctx": true},
+      {"q": ["Who was Corinna?", "Who is Corinna?"], "a": "Who was Corinna?"},
+      {"q": ["Was she real?", "Was she a real person?", "Did she really exist?"], "a": "Was Corinna real?", "ctx": true}
+    ]},
+    {"id": "myths", "turns": [
+      {"q": ["What is your favorite myth?", "Which story do you like best?"], "a": "What is your favorite myth?"},
+      {"q": ["Tell me that story.", "Tell me about Pygmalion.", "Who was Pygmalion?"], "a": "Tell me the story of Pygmalion.", "ctx": true},
+      {"q": ["And Orpheus?", "What about Orpheus?", "Who was Orpheus?"], "a": "Tell me the story of Orpheus and Eurydice.", "ctx": true},
+      {"q": ["Tell me the story of Daphne.", "What about Daphne?", "Who was Daphne?"], "a": "Tell me the story of Daphne and Apollo."},
+      {"q": ["Tell me another.", "Tell me another one.", "Another story, please."], "a": "Tell me the story of Narcissus.", "ctx": true},
+      {"q": ["Who is your favorite character?", "Which character do you like best?"], "a": "Who is your favorite character?"}
+    ]},
+    {"id": "character", "turns": [
+      {"q": ["How are you?", "How are you doing?"], "a": "How are you?"},
+      {"q": ["What are you like?", "What kind of person are you?"], "a": "What are you like?"},
+      {"q": ["Are you vain?", "Are you proud of your poetry?"], "a": "Are you vain?", "lead": "y"},
+      {"q": ["Do you like war?", "Do you like fighting?"], "a": "Do you like war?", "lead": "n"},
+      {"q": ["Why not?", "Why is that?", "But why not?"], "a": "Why don't you write about war?", "ctx": true},
+      {"q": ["Do you believe in the gods?", "Are the gods real?"], "a": "Do you believe in the gods?"}
+    ]},
+    {"id": "intro", "turns": [
+      {"q": ["Hello", "Hi", "Hello there!", "Salve!"], "a": "Hello"},
+      {"q": ["Who are you?", "What are you?"], "a": "Who are you?"},
+      {"q": ["Are you really Ovid?", "Are you the real Ovid?"], "a": "Are you really Ovid?", "lead": "n", "ctx": true},
+      {"q": ["Who made you?", "Who built you?"], "a": "Who made you?"},
+      {"q": ["Can I trust what you say?", "Are your answers accurate?"], "a": "Can I trust what you say?"},
+      {"q": ["What can you do?", "What can I ask you?"], "a": "What can you do?"},
+      {"q": ["Thanks!", "Thank you", "Thanks, Ovid"], "a": "Thank you"},
+      {"q": ["Goodbye", "Bye", "See you later"], "a": "Goodbye"}
+    ]},
+    {"id": "latin", "turns": [
+      {"q": ["How do I say hello in Latin?", "How do you greet someone in Latin?"], "a": "How do I say hello in Latin?"},
+      {"q": ["And thank you?", "How do I say thank you?", "What about thank you?"], "a": "How do I say thank you in Latin?", "ctx": true},
+      {"q": ["And I love you?", "How do I say I love you?", "What about I love you?"], "a": "How do I say I love you in Latin?", "ctx": true},
+      {"q": ["What does amor mean?", "What is amor?"], "a": "What is amor?"},
+      {"q": ["Why should I study Latin?", "Is Latin useful?", "Should I study Latin?"], "a": "Why is Latin worth learning?"}
+    ]},
+    {"id": "after", "turns": [
+      {"q": ["When did you die?", "How did you die?"], "a": "When did you die?"},
+      {"q": ["What is your epitaph?", "What did you want on your tombstone?"], "a": "What is your epitaph?", "ctx": true},
+      {"q": ["Who read you after your death?", "Who was influenced by you?"], "a": "Who read you after your death?"},
+      {"q": ["Did Shakespeare read you?", "Did Shakespeare know your work?"], "a": "Did Shakespeare read you?", "lead": "y"},
+      {"q": ["Who translated you?", "Who translated the Metamorphoses?"], "a": "Who translated you?"},
+      {"q": ["Why should I read Ovid?", "Why should I read the Metamorphoses?"], "a": "Why should I read the Metamorphoses?"}
+    ]}
+  ]
+}

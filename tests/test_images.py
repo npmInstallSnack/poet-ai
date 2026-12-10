@@ -59,7 +59,7 @@ def test_parse_request():
 
 def test_a1111_backend_end_to_end(tmp_path, fake):
     g = images.ImageGen(tmp_path)
-    s = {**store.DEFAULTS, "img_backend": "a1111", "img_url": fake, "img_style": True, "img_size": 256}
+    s = {**store.DEFAULTS, "img_backend": "a1111", "img_url": fake, "img_preset": "fresco", "img_size": 256}
     assert g.start("c", 1, "a laurel", s)["ok"]
     job = wait(g)
     assert not job["error"] and len(job["images"]) == 1
@@ -71,7 +71,7 @@ def test_a1111_backend_end_to_end(tmp_path, fake):
 
 def test_openai_backend_and_bad_key(tmp_path, fake):
     g = images.ImageGen(tmp_path)
-    s = {**store.DEFAULTS, "img_backend": "openai", "img_url": fake, "img_key": "k", "img_model": "m", "img_style": False}
+    s = {**store.DEFAULTS, "img_backend": "openai", "img_url": fake, "img_key": "k", "img_model": "m", "img_preset": "none"}
     g.start("c", 1, "x", s); job = wait(g)
     assert job["images"] and Fake.seen[0][0] == "/images/generations" and Fake.seen[0][1]["prompt"] == "x" and Fake.seen[0][2] == "Bearer k"
     g.start("c", 1, "x", {**s, "img_key": "bad"}); job = wait(g)

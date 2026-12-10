@@ -40,6 +40,19 @@ DIALOGUE_WEIGHT = 0.04          # used only when the novel dialogue is switched 
 CACHE = PROCESSED / "qwen_sft.json"
 
 
+def system_extras(s: dict) -> str:
+    """Things the user asked for in Settings, layered on top of the built-in persona (never replacing it)."""
+    out = []
+    name = (s.get("user_name") or "").strip()[:60]
+    custom = (s.get("custom_chat") or "").strip()[:1500]
+    if name:
+        out.append(f"The person you are talking to is called {name}. Use their name now and then, naturally, never in every reply.")
+    if custom:
+        out.append("The person has also given you these instructions. Follow them as long as they do not conflict with the "
+                   "rules above or make you invent a quotation:\n" + custom)
+    return ("\n\n" + "\n\n".join(out)) if out else ""
+
+
 def user_content(q: str, note: str | None) -> str:
     return f"[Library note]\n{note}\n[/Library note]\n\n{q}" if note else q
 

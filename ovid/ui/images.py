@@ -25,6 +25,16 @@ import uuid
 from pathlib import Path
 
 STYLE = "ancient Roman fresco, Pompeian wall painting, warm earth pigments, classical composition"
+PRESETS = {
+    "fresco": ("Roman fresco", STYLE),
+    "watercolor": ("Watercolor", "soft watercolor painting, loose washes, visible paper texture"),
+    "oil": ("Oil painting", "classical oil painting, rich colour, dramatic chiaroscuro light"),
+    "sketch": ("Pencil sketch", "fine pencil sketch, crosshatching, on aged parchment"),
+    "marble": ("Marble sculpture", "white marble sculpture, classical, museum lighting"),
+    "photo": ("Photograph", "photorealistic, natural light, sharp detail"),
+    "none": ("No style", ""),
+    "custom": ("Only my own words", ""),
+}
 
 LOCAL_MODELS = [
     ("stabilityai/sd-turbo", "SD-Turbo · about 2 GB · quick, fine on an 8 GB Mac"),
@@ -121,8 +131,27 @@ class ImageGen:
             return None
         return next(iter(self.dir.glob(iid + ".*")), None)
 
-    def data_url(self, iid: str) -> str | None:
+    def thumb(self, iid: str) -> Path | None:
+        """A small JPEG for the gallery grid (needs Pillow, which diffusers installs; without it the full image is used)."""
         p = self.path(iid)
+        if not p:
+            return None
+        t = self.dir / "thumbs" / f"{iid}.jpg"
+        if t.exists():
+            return t
+        try:
+            from PIL import Image
+            t.parent.mkdir(exist_ok=True)
+            with Image.open(p) as im:
+                im = im.convert("RGB")
+                im.thumbnail((360, 360))
+                im.save(t, "JPEG", quality=82)
+            return t
+        except Exception:
+            return p
+
+    def data_url(self, iid: str, thumb: bool = False) -> str | None:
+        p = self.thumb(iid) if thumb else self.path(iid)
         if not p:
             return None
         mime = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}.get(p.suffix[1:], "image/png")
@@ -132,9 +161,14 @@ class ImageGen:
         p = self.path(iid)
         if p:
             p.unlink(missing_ok=True)
+            (self.dir / "thumbs" / f"{iid}.jpg").unlink(missing_ok=True)
 
-    def full_prompt(self, prompt: str, s: dict) -> str:
-        return f"{prompt}, {STYLE}" if s.get("img_style") else prompt
+    @staticmethod
+    def full_prompt(prompt: str, s: dict) -> str:
+        """Your words, then the chosen style, then your own extra style instructions layered on top."""
+        style = PRESETS.get(s.get("img_preset", "fresco"), PRESETS["fresco"])[1]
+        extra = (s.get("img_custom") or "").strip()[:600]
+        return ", ".join(p for p in (prompt, style, extra) if p)
 
     def start(self, chat_id: str, index: int, prompt: str, s: dict, device=None) -> dict:
         if self.busy:
@@ -162,6 +196,7 @@ class ImageGen:
                 if not ext:
                     raise RuntimeError("The server did not send back an image.")
                 iid = uuid.uuid4().hex[:12]
+                self.dir.mkdir(parents=True, exist_ok=True)
                 (self.dir / f"{iid}.{ext}").write_bytes(data)
                 job["images"] = [iid]
         except _Cancel:

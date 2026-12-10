@@ -103,6 +103,26 @@ answer length, memory, voice (uses the macOS `say` voices) and device.
   validation points, speed, ETA and log, plus a history of past runs. Training runs as a
   separate process, so you can chat or close the tab meanwhile.
 * **Library tab**: write your own notes (what Ovid should know), and test which entry a question retrieves.
+* **Images tab**: a gallery of everything you have drawn. Search by prompt, open one full size, arrow through them,
+  save, copy the prompt, jump to the chat it came from, "make another", or delete.
+
+### Make it yours (Settings)
+
+Settings has tabs: **General, Personalize, Chat, Images, Voice, Data**.
+
+* **Your name**: Ovid greets you by it, and Qwen models use it in conversation.
+* **Custom instructions**: free text layered on top of Ovid's built-in persona and honesty rules (Qwen models follow it;
+  the tiny from-scratch model can't follow free-form instructions, so it only uses your name). It can't switch off the
+  "never invent a quotation" rule.
+* **Image style**: pick Roman fresco (the default), watercolor, oil, sketch, marble, photo, none, or your own, and add
+  extra style words that are layered on top of any of them.
+* **Look**: text size slider (with a live preview), serif or sans reading font, and **Motion: System / Full / Reduced**.
+  Reduced turns off typing, fading and sliding; System follows your computer's accessibility setting.
+* **Names**: double-click a chat to rename it, pin chats to the top, and click the pencil in the model menu to
+  give a model a nickname (the file is untouched). Deleting a chat has an Undo for a few seconds.
+* **Auto-naming**: chats get a short title from what you asked (instant), and a Qwen model can polish it a moment
+  later. A name you typed yourself is never overwritten. Turn either off in Personalize.
+* Press **?** for keyboard shortcuts (Cmd/Ctrl+K new chat, Cmd/Ctrl+1 to 4 switch tabs, Cmd/Ctrl+, settings).
 
 ### Images (optional)
 
@@ -121,7 +141,7 @@ pip install diffusers transformers accelerate safetensors     # only for the "on
 ```
 
 The first local image downloads the model once. Pictures are saved in `data/app/images/` with the chat
-(deleting the chat deletes them), and every prompt gets "ancient Roman fresco" style added unless you turn that off.
+(deleting the chat deletes them), and every prompt gets your chosen style added (Roman fresco by default; change or remove it in Settings, Images).
 API keys live only in `data/app/settings.json` on your computer.
 
 ### Qwen: a second, much smarter Ovid (optional)

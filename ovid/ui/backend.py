@@ -24,7 +24,7 @@ from .. import tokenizer as T
 from ..model import GPT, GPTConfig, PRESETS
 from ..paths import CKPT, PROCESSED, RAW, ROOT
 from ..train import load_ckpt, pick_device
-from . import images, jobs
+from . import images, jobs, titles
 from .store import Store
 from .tts import Speaker, clean_for_speech
 
@@ -115,6 +115,9 @@ class Engine:
                             "stage": "qwen", "kind": "Qwen, prompted only", "params_m": billions * 1000, "context": None,
                             "step": None, "val": None, "error": None, "size_mb": 0, "modified": 0,
                             "loaded": "base:" + bid == self.name, "base": bid, "base_ready": True})
+        names = self.store.settings().get("model_names") or {}
+        for m in out:
+            m["alias"] = names.get(m["file"], "")
         order = {"sft": 0, "qwen": 1, "pretrain": 2}
         return sorted(out, key=lambda m: (order.get(m["stage"], 3), m["file"]))
 
@@ -270,6 +273,9 @@ class Engine:
                     gen["stopped"] = True
                 gen["text"] = tok.decode(ids).strip()
                 if not raw:
+                    nm = (s.get("user_name") or "").strip()[:60]
+                    if nm:                       # the small model cannot follow instructions, so greet by name by rule
+                        gen["text"] = re.sub(r"^(Salve|Hello|Hi)(?=[!.])", lambda m: f"{m.group(1)}, {nm}", gen["text"], count=1)
                     self._check(gen)
         except _Done:
             pass
@@ -360,7 +366,7 @@ class Api:
             return False
         c["title"] = (title.strip() or "New chat")[:80]
         c["title_set"] = True
-        self._store.save_chat(c)
+        self._store.save_chat(c, touch=False)
         return True
 
     def clear_chats(self) -> int:
@@ -459,12 +465,53 @@ class Api:
             m["images"], m["prompt"] = g["images"], g["prompt"]
             if g["error"] or g["stopped"] or not g["images"]:
                 m["text"] = "" if g["stopped"] else m["text"]
+        s = self._store.settings()
+        smart_for = None
         if chat["title"] == "New chat" and not chat.get("title_set"):
             first = next((x["text"] for x in chat["messages"] if x["role"] == "user"), "")
-            chat["title"] = (first[:46] + ("…" if len(first) > 46 else "")) or "New chat"
+            if s["auto_title"]:
+                chat["title"] = titles.make_title(first, m["text"], (g["note"]["kind"], g["note"]["head"]) if g["note"] else None,
+                                                  g.get("prompt") if g.get("kind") == "image" else None)
+                chat["title_auto"] = True
+                smart_for = (first, m["text"], chat["title"]) if s["smart_title"] and g.get("kind") != "image" else None
+            else:
+                chat["title"] = (first[:46] + ("…" if len(first) > 46 else "")) or "New chat"
         self._store.save_chat(chat)
+        if smart_for and self._engine.stage == "qwen":
+            threading.Thread(target=self._smart_title, args=(chat["id"], *smart_for), daemon=True).start()
         if self._store.settings()["auto_speak"] and m["text"] and not g["error"]:
             self.speak(m["text"])
+
+    def _smart_title(self, cid: str, q: str, a: str, rule_title: str) -> None:
+        """Let Qwen write a nicer title, unless you renamed the chat in the meantime."""
+        try:
+            with self._engine._busy:
+                t = self._engine.model.title(q, a)
+            c = self._store.get_chat(cid)
+            if t and c and not c.get("title_set") and c["title"] == rule_title:
+                c["title"] = t
+                self._store.save_chat(c, touch=False)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ names, pins
+    def rename_model(self, file: str, name: str) -> dict:
+        names = dict(self._store.settings().get("model_names") or {})
+        name = (name or "").strip()[:60]
+        if name:
+            names[file] = name
+        else:
+            names.pop(file, None)
+        self._store.set_settings({"model_names": names})
+        return {"ok": True, "models": self._engine.models()}
+
+    def pin_chat(self, cid: str, pinned: bool = True) -> bool:
+        c = self._store.get_chat(cid)
+        if not c:
+            return False
+        c["pinned"] = bool(pinned)
+        self._store.save_chat(c, touch=False)
+        return True
 
     def export_chat(self, cid: str) -> dict:
         c = self._store.get_chat(cid)
@@ -516,8 +563,33 @@ class Api:
         return False
 
     # ------------------------------------------------------------------ images
-    def image(self, iid: str) -> str | None:
-        return self._img.data_url(iid)
+    def image(self, iid: str, thumb: bool = False) -> str | None:
+        return self._img.data_url(iid, bool(thumb))
+
+    def gallery(self) -> list[dict]:
+        """Every picture you have made, newest first, with the words that made it and the chat it lives in."""
+        out = []
+        for c in self._store.list_chats():
+            full = self._store.get_chat(c["id"]) or {}
+            for i, m in enumerate(full.get("messages", [])):
+                for iid in m.get("images", []):
+                    if self._img.path(iid):
+                        out.append({"id": iid, "prompt": m.get("prompt", ""), "chat": c["id"], "chat_title": c["title"],
+                                    "ts": m.get("ts") or c["updated"], "index": i})
+        return sorted(out, key=lambda x: -x["ts"])
+
+    def image_delete(self, iid: str) -> dict:
+        self._img.delete(iid)
+        for c in self._store.list_chats():
+            full = self._store.get_chat(c["id"]) or {}
+            changed = False
+            for m in full.get("messages", []):
+                if iid in m.get("images", []):
+                    m["images"] = [x for x in m["images"] if x != iid]
+                    changed = True
+            if changed:
+                self._store.save_chat(full, touch=False)
+        return {"ok": True}
 
     def image_save(self, iid: str) -> dict:
         p = self._img.path(iid)
@@ -531,7 +603,8 @@ class Api:
 
     def image_options(self) -> dict:
         return {"backends": [{"id": k, "label": v["label"], "model": v["model"], "url": v["url"]} for k, v in images.BACKENDS.items()],
-                "local_models": [{"id": i, "label": l} for i, l in images.LOCAL_MODELS]}
+                "local_models": [{"id": i, "label": l} for i, l in images.LOCAL_MODELS],
+                "presets": [{"id": k, "label": v[0], "text": v[1]} for k, v in images.PRESETS.items()]}
 
     def image_test(self) -> dict:
         return self._img.test(self._store.settings())

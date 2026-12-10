@@ -111,12 +111,12 @@ class QwenChat:
     def num_params_m(self) -> float:
         return self.num_params / 1e6
 
-    def prompt_ids(self, history: list, line: str, note: str | None, max_new: int, memory: int):
+    def prompt_ids(self, history: list, line: str, note: str | None, max_new: int, memory: int, extra: str = ""):
         from .qwen_data import messages_for, render
         recent = list(history[-memory:]) if memory else []
         while True:
             turns = [(q, a, n) for q, a, n in recent] + [(line, None, note)]
-            text = render(self.tok, messages_for(turns, self.system, final_answer=False), generation_prompt=True)
+            text = render(self.tok, messages_for(turns, self.system + extra, final_answer=False), generation_prompt=True)
             ids = self.tok(text, add_special_tokens=False, return_tensors="pt")["input_ids"]
             if not recent or ids.shape[1] + max_new <= self.ctx:
                 return ids
@@ -126,7 +126,8 @@ class QwenChat:
         import torch
         from transformers import StoppingCriteria, StoppingCriteriaList
         from transformers.generation.streamers import BaseStreamer
-        ids = self.prompt_ids(history, line, note, int(s["max_len"]), int(s["memory"])).to(self.device)
+        from .qwen_data import system_extras
+        ids = self.prompt_ids(history, line, note, int(s["max_len"]), int(s["memory"]), system_extras(s)).to(self.device)
         n_prompt = ids.shape[1]
         grounded = bool(note)
         # A fluent pretrained model needs gentler sampling than the small one: a repetition penalty pushes it off the
@@ -165,6 +166,21 @@ class QwenChat:
         with torch.no_grad():
             self.model.generate(input_ids=ids, attention_mask=torch.ones_like(ids), **kw)
         return tok.decode(out_ids, skip_special_tokens=True).strip()
+
+
+    def title(self, question: str, answer: str) -> str:
+        """A 2-5 word title for a chat, or "" if the model did not produce a usable one."""
+        import torch
+        from .qwen_data import render
+        msgs = [{"role": "system", "content": "You write short titles for conversations."},
+                {"role": "user", "content": "Write a title of 2 to 5 words for this conversation. Reply with the title only: "
+                 f"no quotes, no full stop.\n\nUser: {question[:300]}\nAnswer: {answer[:400]}"}]
+        ids = self.tok(render(self.tok, msgs, True), add_special_tokens=False, return_tensors="pt")["input_ids"].to(self.device)
+        with torch.no_grad():
+            out = self.model.generate(input_ids=ids, attention_mask=torch.ones_like(ids), max_new_tokens=16, do_sample=False,
+                                      eos_token_id=self.stop, pad_token_id=self.stop[0])
+        t = self.tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True).strip().split("\n")[0].strip(" \"'“”*.#")
+        return t if 0 < len(t.split()) <= 8 and len(t) <= 60 else ""
 
 
 # ------------------------------------------------------------------------------------------------------------

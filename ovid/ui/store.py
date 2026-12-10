@@ -25,12 +25,20 @@ DEFAULTS = {
     "device": "auto", "sidebar": True,
     # images (optional): see ovid/ui/images.py
     "img_backend": "local", "img_model": "stabilityai/sd-turbo", "img_url": "", "img_key": "",
-    "img_steps": 0, "img_guidance": -1.0, "img_size": 512, "img_style": True, "img_negative": "",
+    "img_steps": 0, "img_guidance": -1.0, "img_size": 512, "img_negative": "",
     "img_auto": True,       # "draw me ..." in the chat box makes an image (/image always does)
+    "img_preset": "fresco", "img_custom": "",         # picture style: a preset plus your own words on top
+    # personal
+    "user_name": "", "custom_chat": "",               # what Ovid calls you; extra instructions layered on the built-in ones
+    "auto_title": True, "smart_title": True,          # name chats from their content (smart = let Qwen polish it)
+    "model_names": {},                                # your own display names for models: {file: name}
+    # look and feel
+    "text_size": 1.0, "reading_font": "serif", "motion": "system",   # motion: system | full | reduced
 }
 
 
 def _write(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)      # someone may have deleted the folder while the app was open
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf8")
     os.replace(tmp, path)                       # atomic: a crash never leaves half a chat behind
@@ -73,8 +81,9 @@ class Store:
         self.save_chat(chat)
         return chat
 
-    def save_chat(self, chat: dict) -> None:
-        chat["updated"] = time.time()
+    def save_chat(self, chat: dict, touch: bool = True) -> None:
+        if touch:                                    # touch=False: renaming or pinning must not reorder the sidebar
+            chat["updated"] = time.time()
         with self._lock:
             _write(self.chats / f"{chat['id']}.json", chat)
 
@@ -97,7 +106,8 @@ class Store:
             last = next((m["text"] for m in reversed(c.get("messages", [])) if m.get("text")), "")
             out.append({"id": c["id"], "title": c.get("title", "New chat"), "updated": c.get("updated", 0),
                         "created": c.get("created", 0), "preview": last[:90], "n": len(c.get("messages", [])),
-                        "model": c.get("model", "")})
+                        "model": c.get("model", ""), "pinned": bool(c.get("pinned")),
+                        "images": sum(len(m.get("images", [])) for m in c.get("messages", []))})
         return sorted(out, key=lambda c: -c["updated"])
 
     def delete_chat(self, cid: str) -> bool:

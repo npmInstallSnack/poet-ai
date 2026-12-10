@@ -9,6 +9,7 @@ Qwen without the Ovid adapter) that is used for the thinking and the writing, an
 `model` is anything with  complete(system, turns, s, on_text, cancelled, max_new, temp, prefix)."""
 from __future__ import annotations
 
+import time
 import re
 
 from .qwen_data import SYSTEM, system_extras, user_content
@@ -97,7 +98,8 @@ def run(model, history: list, line: str, note: str | None, s: dict, gen: dict, c
     question = user_content(line, note)
     context = _turns(history, int(s.get("memory", 6)))
     rounds: list[dict] = []
-    gen["thinking"] = {"rounds": rounds, "active": True, "max": hi, "n": 0, "via": via}
+    t0 = time.time()
+    gen["thinking"] = {"rounds": rounds, "active": True, "max": hi, "n": 0, "via": via, "t0": t0, "secs": 0.0}
     notes, bad = "", 0
     for n in range(1, hi + 1):
         if cancelled():
@@ -137,6 +139,7 @@ def run(model, history: list, line: str, note: str | None, s: dict, gen: dict, c
             break
         r["verdict"] = "more"
     gen["thinking"]["active"] = False
+    gen["thinking"]["secs"] = round(time.time() - t0, 1)
     if cancelled():
         return ""
     return _write(model, context, question, notes, s, gen, cancelled)

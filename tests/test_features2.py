@@ -283,6 +283,7 @@ def test_deep_think_through_the_api(tmp_path):
         time.sleep(0.02)
     assert g["done"] and not g["error"] and len(g["thinking"]["rounds"]) == 2
     chat = api.chat(r["chat"]["id"]); m = chat["messages"][-1]
+    assert m["thinking"]["secs"] >= 0 and "secs" in m["thinking"]
     assert m["thinking"]["max"] == 3 and len(m["thinking"]["rounds"]) == 2 and m["text"].startswith("**Short answer**")
     # /deep works for one message even with the setting off, and a non-Qwen model is refused politely
     api.settings({"deep_think": False}); time.sleep(0.3)

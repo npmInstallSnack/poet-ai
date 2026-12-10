@@ -492,6 +492,8 @@ class Api:
         if g is None:
             return {"gen": None, "speaking": self._speaker.speaking()}
         out = dict(g)
+        if isinstance(g.get("thinking"), dict) and g["thinking"].get("active"):
+            out["thinking"] = {**g["thinking"], "secs": round(time.time() - g["thinking"]["t0"], 1)}
         if g["done"] and not g.get("_saved"):
             g["_saved"] = True
             self._finish(g)
@@ -511,7 +513,7 @@ class Api:
         m["stats"] = g["stats"]
         m["checks"] = g.get("checks") or []
         if g.get("thinking"):
-            m["thinking"] = {"rounds": g["thinking"]["rounds"], "max": g["thinking"]["max"], "via": g["thinking"].get("via", "")}
+            m["thinking"] = {"rounds": g["thinking"]["rounds"], "max": g["thinking"]["max"], "via": g["thinking"].get("via", ""), "secs": g["thinking"].get("secs", 0)}
         if g.get("kind") == "image":
             m["images"], m["prompt"] = g["images"], g["prompt"]
             if g["error"] or g["stopped"] or not g["images"]:

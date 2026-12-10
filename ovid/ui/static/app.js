@@ -204,6 +204,7 @@ function thinking(m) {
   const img = m && /^\/(image|imagine|draw|img)\b/i.test((S.chat && S.chat.messages[(m.i != null ? m.i : S.pendingIdx) - 1] || {}).text || '');
   return h('span', { class: 'thinking', role: 'status' }, h('i'), h('i'), h('i'), h('em', {}, img ? 'Mixing pigments…' : S.stage === 'qwen' ? 'Thinking it over…' : 'Finding the words…'));
 }
+function fmtDur(sec) { sec = Math.max(1, Math.round(sec)); const m = Math.floor(sec / 60), r = sec % 60; return m ? `${m}m ${r}s` : `${r}s`; }
 function thinkPanel(t, live) {                         // the collapsible "thought process" above a deep-think answer
   const rounds = (t && t.rounds) || [], n = rounds.length;
   const det = h('details', { class: 'think' + (live ? ' live' : '') });
@@ -214,7 +215,7 @@ function thinkPanel(t, live) {                         // the collapsible "thoug
 function paintThink(det, t, live) {
   const rounds = (t && t.rounds) || [], n = rounds.length, active = live && t && t.active;
   det.classList.toggle('live', !!active);
-  det.title = t && t.via ? 'Thinking with ' + t.via : ''; det.querySelector('.tt').textContent = active ? `Thinking… round ${Math.max(n, 1)} of up to ${t.max}` : `Thought for ${n} round${n === 1 ? '' : 's'}`;
+  det.title = t && t.via ? 'Thinking with ' + t.via : ''; det.querySelector('.tt').textContent = active ? `Thinking for ${fmtDur(t.secs || 0)}` : `Thought for ${fmtDur(t && t.secs ? t.secs : n * 8)}`;
   const body = det.querySelector('.think-body'); const keep = body.scrollTop, atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 30;
   const sig = JSON.stringify(rounds);
   if (det._sig === sig) return; det._sig = sig;

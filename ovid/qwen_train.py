@@ -54,6 +54,33 @@ def gb_in_use(device) -> str:
     return ""
 
 
+def lr_schedule(step: int, steps: int, lr: float, warmup: float) -> float:
+    w = max(1, int(steps * warmup))
+    if step <= w:
+        return lr * step / w
+    return lr * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * (step - w) / max(1, steps - w))))
+
+
+def write_meta(path: Path, a, step: int, val_loss: float, total: int, n_train: int, extra: dict | None = None) -> None:
+    helper = a.task == "helper"
+    meta = {"base": a.base, "steps": step, "val": val_loss, "rank": a.rank, "alpha": a.alpha, "lr": a.lr,
+            "system": D.SYSTEM, "task": a.task, "trained_at": time.time(), "params_total_m": round(total / 1e6, 1),
+            "params_trained_m": round(n_train / 1e6, 2), "dialogue": a.dialogue, "library": not a.no_library,
+            **({"prompt": "compact"} if helper else {}), **(extra or {})}
+    (path / Q.META).write_text(json.dumps(meta, indent=1), encoding="utf8")
+
+
+def swap_in(tmp_dir: Path, final_dir: Path, name: str) -> None:
+    """The new fine-tune replaces the old one, which is kept next to it as <name>_prev."""
+    if final_dir.exists():
+        prev = CKPT / (name + "_prev")
+        if prev.exists():
+            shutil.rmtree(prev)
+        final_dir.rename(prev)
+    tmp_dir.rename(final_dir)
+    print(f"saved {final_dir}  ({sum(f.stat().st_size for f in final_dir.rglob('*') if f.is_file()) / 1e6:.0f} MB)", flush=True)
+
+
 def get_args(argv):
     ap = argparse.ArgumentParser(prog="python -m ovid qwen train", description=__doc__.split("\n\n")[0])
     ap.add_argument("--base", default=Q.BASES[1][0], help="Hugging Face id or a local folder")
@@ -68,6 +95,7 @@ def get_args(argv):
     ap.add_argument("--alpha", type=float, default=32)
     ap.add_argument("--dropout", type=float, default=0.05)
     ap.add_argument("--targets", default="all", help="all | attention (q,k,v,o only)")
+    ap.add_argument("--engine", default="torch", choices=["torch", "mlx"], help="torch (PyTorch, runs anywhere) or mlx (Apple's MLX: a Mac, usually faster and lighter on memory)")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp32"])
     ap.add_argument("--grad-checkpoint", action="store_true", help="use less memory, a bit slower")
@@ -131,6 +159,10 @@ def main(argv: list[str] | None = None) -> None:
     val = [(c, r) for c, r in ((c, make(t)) for c, t in D.pick_validation(val_by_cat, weights)) if r]          # (category, encoded row)
     if not val:
         raise SystemExit("no validation examples fit; raise --max-len")
+
+    if a.engine == "mlx":
+        from . import qwen_train_mlx as M
+        return M.run(a, dict(tok=tok, train=train, weights=weights, val=val, rng=rng, name=name, final_dir=final_dir, tmp_dir=tmp_dir, helper=helper))
 
     # ---- model
     print(f"loading {a.base} ...", flush=True)
@@ -198,20 +230,14 @@ def main(argv: list[str] | None = None) -> None:
         if path.exists():
             shutil.rmtree(path)
         model.save_pretrained(path)
-        meta = {"base": a.base, "steps": step, "val": val_loss, "rank": a.rank, "alpha": a.alpha, "lr": a.lr,
-                "system": D.SYSTEM, "task": a.task, "trained_at": time.time(), "params_total_m": round(total / 1e6, 1),
-                "params_trained_m": round(n_train / 1e6, 2), "dialogue": a.dialogue, "library": not a.no_library, **({"prompt": "compact"} if helper else {})}
-        (path / Q.META).write_text(json.dumps(meta, indent=1), encoding="utf8")
+        write_meta(path, a, step, val_loss, total, n_train)
 
     stop = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
     signal.signal(signal.SIGINT, lambda *_: stop.update(now=True))
 
     def lr_at(step: int) -> float:
-        w = max(1, int(steps * a.warmup))
-        if step <= w:
-            return a.lr * step / w
-        return a.lr * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * (step - w) / max(1, steps - w))))
+        return lr_schedule(step, steps, a.lr, a.warmup)
 
     stale, best_step, early, peak_gb = 0, 0, False, 0.0
     best, t0, tlast, run_loss, run_n, tok_count, win = float("inf"), time.time(), time.time(), 0.0, 0, 0, 0
@@ -277,13 +303,7 @@ def main(argv: list[str] | None = None) -> None:
         best = final
         save(tmp_dir, step, final)
     print(f"keeping the best version (val {best:.3f})", flush=True)
-    if final_dir.exists():                                      # keep the previous fine-tune next to the new one
-        prev = CKPT / (name + "_prev")
-        if prev.exists():
-            shutil.rmtree(prev)
-        final_dir.rename(prev)
-    tmp_dir.rename(final_dir)
-    print(f"saved {final_dir}  ({sum(f.stat().st_size for f in final_dir.rglob('*') if f.is_file()) / 1e6:.0f} MB)", flush=True)
+    swap_in(tmp_dir, final_dir, name)
     sample = ["make it dark mode", "remember that I play piano", "how do I add a library note?"] if helper else ["Were you exiled?", "Why?"]
     try:
         model.eval()

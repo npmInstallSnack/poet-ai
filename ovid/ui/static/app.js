@@ -538,7 +538,7 @@ const TP_DEFAULT = { mode: 'chat', preset: 'medium', pretrain_steps: 6000, sft_s
   device: 'auto', precision: 'auto', block_size: 0, eval_every: 500, eval_every_chat: 250, log_every: 50, seed: 1337, max_minutes: 0, replicas: 1, sync_every: 50,
   avg_params_only: false, resume: false, from_sft: false, skip_prepare: false, library: true, library_holdout: 0.1, sft_holdout: 0 };
 const QP_DEFAULT = { base: 'Qwen/Qwen2.5-1.5B-Instruct', name: '', steps: 400, lr: 0.0002, warmup: 0.05, batch_size: 2, grad_accum: 8, max_len: 640, rank: 16, alpha: 32, dropout: 0.05,
-  targets: 'all', eval_every: 50, patience: 3, log_every: 10, val_frac: 0.05, seed: 1337, max_minutes: 0, device: 'auto', precision: 'auto', grad_checkpoint: false, library: true,
+  targets: 'all', engine: 'torch', eval_every: 50, patience: 3, log_every: 10, val_frac: 0.05, seed: 1337, max_minutes: 0, device: 'auto', precision: 'auto', grad_checkpoint: false, library: true,
   library_holdout: 0.1, dialogue: false, rebuild_data: false, from_adapter: '', max_repeats: 4 };
 const T = { opts: null, family: localStorage.getItem('ovid.family') || 'scratch', qp: Object.assign({}, QP_DEFAULT, JSON.parse(localStorage.getItem('ovid.qp') || '{}')), tp: Object.assign({}, TP_DEFAULT, JSON.parse(localStorage.getItem('ovid.tp') || '{}')), job: null, pts: [], evs: [], lines: 0, runs: [], viewRun: null, timer: null, previewTimer: null };
 
@@ -605,6 +605,7 @@ async function renderTrain() {
         tnum('seed', 'Seed', 'Same seed, same run.', { min: 0, step: 1 }),
         tnum('max_minutes', 'Time limit (minutes)', '0 = no limit. Saves when time is up.', { min: 0, step: 1 }),
         tnum('log_every', 'Log every', 'steps.', { min: 1 }),
+        h('div', { class: 'field' }, h('label', {}, 'Training engine'), selectEl([['torch', 'PyTorch (works everywhere)'], ['mlx', 'MLX (Mac only, usually faster and lighter)']], qp.engine || 'torch', v => { qp.engine = v; saveTP(); }), h('small', {}, 'MLX needs: pip install mlx-lm. It saves the same kind of adapter, so chat, the helper and copying to another computer work the same. Device and precision below apply to PyTorch only.')),
         h('div', { class: 'field' }, h('label', {}, 'Device'), selectEl(o.devices.map(x => [x, x === 'auto' ? `Auto (${o.current_device})` : x]), tp.device, v => { tp.device = v; saveTP(); }), h('small', {}, 'mps is the Apple GPU.')),
         h('div', { class: 'field' }, h('label', {}, 'Precision'), selectEl([['auto', 'Auto'], ['fp32', 'fp32 (exact)'], ['bf16', 'bf16'], ['fp16', 'fp16']], tp.precision, v => { tp.precision = v; saveTP(); }), h('small', {}, 'Auto picks what your device handles best.')),
         wantChat ? tnum('library_holdout', 'Library holdout', 'Share of library entries kept unseen for evaluation.', { min: 0, max: 0.5, step: 0.05 }) : null,

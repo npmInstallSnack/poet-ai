@@ -805,9 +805,9 @@ class Api:
             return {**base, "engine": "trained", "model": ad.name}
         return {**base, "engine": "qwen" if qwen else "offline", "model": e.name if qwen else ""}
 
-    def helper_train(self, steps: int = 150, base: str = "") -> dict:
+    def helper_train(self, steps: int = 150, base: str = "", engine: str = "torch") -> dict:
         """Start the short helper training run (the same job runner as the Train tab; watch it there)."""
-        return self.train_start({"mode": "helper", "steps": steps, "base": base or Q.BASES[0][0]})
+        return self.train_start({"mode": "helper", "steps": steps, "base": base or Q.BASES[0][0], "engine": engine})
 
     def helper_do(self, tag_id: str, value: str = "") -> dict:
         r = helper.apply(self._store, tag_id, "" if value is None else str(value))
@@ -1162,7 +1162,13 @@ class Api:
                 return [], "", why
             if not Q.is_cached(base):
                 return [], "", f"{Path(base).name} is not downloaded yet. Train tab, Qwen, Download (the 0.5B is the small one)."
-            return [jobs.python_cmd("helper", "train", "--base", base, "--steps", str(n(p, "steps", 150, int, 20, 5000)))], "Train the helper", ""
+            eng = "mlx" if p.get("engine") == "mlx" else "torch"
+            if eng == "mlx":
+                from .. import qwen_mlx
+                mok, mwhy = qwen_mlx.available()
+                if not mok:
+                    return [], "", mwhy
+            return [jobs.python_cmd("helper", "train", "--base", base, "--steps", str(n(p, "steps", 150, int, 20, 5000)), "--engine", eng)], "Train the helper", ""
         preset = p.get("preset", "small")
         if preset not in PRESETS:
             return [], "", f"unknown preset {preset}"
@@ -1244,7 +1250,13 @@ class Api:
         dev, prec = p.get("device", "auto"), p.get("precision", "auto")
         if dev not in ("auto", "cpu", "mps", "cuda") or prec not in ("auto", "bf16", "fp32"):
             return [], "", "bad device or precision"
-        c += ["--device", dev, "--precision", prec, "--targets", "attention" if p.get("targets") == "attention" else "all"]
+        eng = "mlx" if p.get("engine") == "mlx" else "torch"
+        if eng == "mlx" and not DEMO:
+            from .. import qwen_mlx
+            mok, mwhy = qwen_mlx.available()
+            if not mok:
+                return [], "", mwhy + " Or pick the PyTorch engine."
+        c += ["--engine", eng, "--device", dev, "--precision", prec, "--targets", "attention" if p.get("targets") == "attention" else "all"]
         if name:
             c += ["--name", name]
         if n(p, "max_minutes", 0, float, 0, 10**5):

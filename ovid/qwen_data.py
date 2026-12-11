@@ -173,10 +173,17 @@ def encode(tok, turns: list, max_len: int) -> tuple[list[int], list[int]] | None
 
 
 # ------------------------------------------------------------------------------------------------------------
+CACHE_VERSION = 4          # bump when the way examples are built changes, so old caches are rebuilt
+
+
+def cache_key(seed: int, library: bool, holdout: float) -> dict:
+    return {"seed": seed, "library": library, "holdout": holdout, "v": CACHE_VERSION}
+
+
 def build_examples(seed: int = 1337, library: bool = True, library_holdout: float = 0.1, rebuild: bool = False,
                    say=print) -> dict[str, list[dict]]:
     """-> {category: [{"turns": [...], "group": str|None}]}.  Cached in data/processed/qwen_sft.json."""
-    key = {"seed": seed, "library": library, "holdout": library_holdout, "v": 4}
+    key = cache_key(seed, library, library_holdout)
     if CACHE.exists() and not rebuild:
         try:
             blob = json.loads(CACHE.read_text(encoding="utf8"))

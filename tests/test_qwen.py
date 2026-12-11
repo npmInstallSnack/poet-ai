@@ -49,7 +49,7 @@ def test_lora_training_saves_and_chat_loads(tiny, tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(Q, "CKPT", tmp_path); monkeypatch.setattr(QT, "CKPT", tmp_path)
     data = {"persona": [{"turns": [["Were you exiled?", "Yes, I was. I begged Augustus."]], "group": f"p{i}"} for i in range(30)],
             "threads": [{"turns": [["Were you exiled?", "Yes."], ["Why?", "A poem and a mistake."]], "group": f"t{i}"} for i in range(20)]}
-    cache = tmp_path / "cache.json"; cache.write_text(json.dumps({"key": {"seed": 1, "library": False, "holdout": 0.1}, "data": data}))
+    cache = tmp_path / "cache.json"; cache.write_text(json.dumps({"key": D.cache_key(1, False, 0.1), "data": data}))
     monkeypatch.setattr(D, "CACHE", cache)
     QT.main(["--base", str(tiny), "--name", "t-ovid", "--steps", "6", "--batch-size", "2", "--grad-accum", "2", "--max-len", "1800",
              "--rank", "4", "--eval-every", "3", "--log-every", "2", "--device", "cpu", "--seed", "1", "--no-library"])
@@ -90,7 +90,7 @@ def test_app_lists_loads_and_chats_with_a_qwen(tiny, tmp_path, monkeypatch):
     for mod in (Q, QT, backend):
         monkeypatch.setattr(mod, "CKPT", tmp_path)
     data = {"persona": [{"turns": [["Were you exiled?", "Yes, I was."]], "group": f"p{i}"} for i in range(20)]}
-    cache = tmp_path / "cache.json"; cache.write_text(json.dumps({"key": {"seed": 1, "library": False, "holdout": 0.1}, "data": data}))
+    cache = tmp_path / "cache.json"; cache.write_text(json.dumps({"key": D.cache_key(1, False, 0.1), "data": data}))
     monkeypatch.setattr(D, "CACHE", cache)
     QT.main(["--base", str(tiny), "--name", "ovid-test", "--steps", "2", "--batch-size", "1", "--grad-accum", "1", "--max-len", "1800",
              "--rank", "4", "--eval-every", "2", "--log-every", "1", "--device", "cpu", "--no-library"])
@@ -199,7 +199,7 @@ def test_training_stops_early_once_validation_stops_improving_and_keeps_the_best
     from ovid import qwen as Q, qwen_data as D, qwen_train as QT
     monkeypatch.setattr(Q, "CKPT", tmp_path); monkeypatch.setattr(QT, "CKPT", tmp_path)
     data = {"persona": [{"turns": [["Were you exiled?", "Yes, I was. I begged Augustus."]], "group": f"p{i}"} for i in range(30)]}
-    cache = tmp_path / "cache.json"; cache.write_text(json.dumps({"key": {"seed": 1, "library": False, "holdout": 0.1}, "data": data}))
+    cache = tmp_path / "cache.json"; cache.write_text(json.dumps({"key": D.cache_key(1, False, 0.1), "data": data}))
     monkeypatch.setattr(D, "CACHE", cache)
     # min-delta is impossibly large: the first check sets the baseline, the next two count as 'no improvement', so it stops at step 6, not 40
     QT.main(["--base", str(tiny), "--name", "t-early", "--steps", "40", "--batch-size", "2", "--grad-accum", "1", "--max-len", "1800",
@@ -236,3 +236,67 @@ def test_answer_only_loss_equals_the_full_logits_loss_and_trains_lora(tiny):
     got2.backward()
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in peft.parameters() if p.requires_grad)
     assert QT.gb_in_use(torch.device("cpu")) == ""
+
+
+def test_mlx_adapter_is_a_real_peft_adapter_with_identical_outputs(tiny, tmp_path):
+    pytest.importorskip("mlx.core"); pytest.importorskip("mlx_lm")
+    import numpy as np, torch
+    import mlx.core as mx
+    from mlx.utils import tree_flatten
+    from mlx_lm import load
+    from mlx_lm.tuner.utils import linear_to_lora_layers
+    from peft import PeftModel
+    from ovid import qwen as Q, qwen_train_mlx as M
+    rank, alpha = 4, 8.0
+    m, _ = load(str(tiny)); m.freeze()
+    keys = M.lora_keys("all")
+    linear_to_lora_layers(m, len(m.layers), {"rank": rank, "scale": alpha / rank, "dropout": 0.0, "keys": keys})
+    mx.random.seed(3)
+    for name, v in tree_flatten(m.trainable_parameters()):                                   # LoRA B starts at zero: make it matter
+        pass
+    m.update({"model": {"layers": [{"self_attn": {p: {"lora_a": mx.random.normal(l.self_attn.q_proj.lora_a.shape if p == "q_proj" else getattr(l.self_attn, p).lora_a.shape) * 0.1,
+                                                      "lora_b": mx.random.normal(getattr(l.self_attn, p).lora_b.shape) * 0.1}
+                                                  for p in ("q_proj", "k_proj", "v_proj", "o_proj")},
+                                    "mlp": {p: {"lora_a": mx.random.normal(getattr(l.mlp, p).lora_a.shape) * 0.1, "lora_b": mx.random.normal(getattr(l.mlp, p).lora_b.shape) * 0.1}
+                                            for p in ("gate_proj", "up_proj", "down_proj")}} for l in m.layers]}})
+    mx.eval(m.parameters())
+    out = tmp_path / "adapter"
+    M.save_adapter(out, m, rank, alpha, 0.0, keys, str(tiny))
+    ids = np.array([[5, 9, 20, 33, 41, 7, 8]], dtype=np.int32)
+    want = np.array(m(mx.array(ids)).astype(mx.float32))                                     # MLX: base + LoRA
+    base = Q.load_base(str(tiny), torch.float32)
+    peft = PeftModel.from_pretrained(base, str(out)).eval()
+    with torch.no_grad():
+        got = peft(input_ids=torch.tensor(ids.astype(np.int64))).logits.numpy()
+        plain = Q.load_base(str(tiny), torch.float32).eval()(input_ids=torch.tensor(ids.astype(np.int64))).logits.numpy()
+    effect, err = float(np.abs(got - plain).max()), float(np.abs(got - want).max())
+    assert effect > 0.05                                                                     # the adapter really changes the output ...
+    assert err < 0.02 * effect, (err, effect)                                                # ... and PEFT reproduces MLX to within CPU rounding (a wrong transpose or scale would miss by ~the whole effect)
+    # round trip of the key/transposition mapping
+    flat = dict(tree_flatten(m.trainable_parameters()))
+    back = M.from_peft(M.to_peft(flat))
+    assert set(back) == set(flat) and all(np.array_equal(np.array(back[k]), np.array(flat[k])) for k in flat)
+
+
+def test_mlx_engine_trains_end_to_end_and_the_app_can_load_the_result(tiny, tmp_path, monkeypatch, capsys):
+    pytest.importorskip("mlx.core"); pytest.importorskip("mlx_lm")
+    from ovid import qwen as Q, qwen_data as D, qwen_train as QT
+    from ovid.ui import jobs
+    monkeypatch.setattr(Q, "CKPT", tmp_path); monkeypatch.setattr(QT, "CKPT", tmp_path)
+    data = {"persona": [{"turns": [["Were you exiled?", "Yes, I was. I begged Augustus."]], "group": f"p{i}"} for i in range(30)],
+            "threads": [{"turns": [["Were you exiled?", "Yes."], ["Why?", "A poem and a mistake."]], "group": f"t{i}"} for i in range(20)]}
+    cache = tmp_path / "cache.json"; cache.write_text(json.dumps({"key": D.cache_key(1, False, 0.1), "data": data}))
+    monkeypatch.setattr(D, "CACHE", cache)
+    QT.main(["--engine", "mlx", "--base", str(tiny), "--name", "t-mlx", "--steps", "40", "--batch-size", "2", "--grad-accum", "2", "--max-len", "1800", "--grad-checkpoint",
+             "--rank", "4", "--eval-every", "2", "--patience", "2", "--min-delta", "100", "--log-every", "2", "--seed", "1", "--no-library"])
+    out = capsys.readouterr().out
+    steps = [jobs.STEP.search(l) for l in out.splitlines() if l.startswith("step")]
+    assert steps and all(steps)                                                              # the app's Train tab can read the log
+    assert re.search(r"=== stage: sft\s+preset: qwen\s+device: mlx\s+precision: bf16", out) and "by kind:" in out
+    assert "stopping early" in out and "step     40/40" not in out
+    d = tmp_path / "t-mlx"
+    assert (d / "adapter_model.safetensors").exists() and (d / "adapter_config.json").exists()
+    meta = Q.read_meta(d); assert meta["engine"] == "mlx" and meta["base"] == str(tiny) and meta["steps"] >= 1
+    m = Q.QwenChat("t-mlx", __import__("torch").device("cpu"))                               # the PyTorch chat loads the MLX-trained adapter
+    s = {"temperature": 0.7, "top_k": 20, "top_p": 0.9, "repetition": 1.1, "max_len": 8, "memory": 4}
+    assert isinstance(m.generate([], "Were you exiled?", None, s), str)

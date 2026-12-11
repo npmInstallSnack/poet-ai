@@ -661,3 +661,9 @@ def test_the_map_lights_only_places_the_answer_names_not_every_god_it_mentions()
     assert ids("A Roman poet, a Roman custom.") == {} and "rome" in ids("He lived in Rome.")
     a = atlas.atlas("Hector fell before Troy.")
     assert a["has"] and not a["has_dates"] and atlas.atlas("In 43 BC I was born.")["has_dates"]
+
+
+def test_training_speed_is_read_in_tokens_per_second_not_thousands():
+    from ovid.ui import jobs
+    m = jobs.STEP.search("step    200/400 | loss 0.912 | lr 1.00e-04 | 9.10s/step | 1.2k tok/s | 30.4 min")
+    assert m and float(m.group(6)) * 1000.0 == 1200.0

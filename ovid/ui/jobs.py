@@ -76,7 +76,7 @@ class Job:
             with self._lock:
                 self.step, self.total = step, total
                 self.loss, self.lr = loss, float(m.group(4))
-                self.sec_step, self.tps, self.minutes = float(m.group(5)), float(m.group(6)), float(m.group(7))
+                self.sec_step, self.tps, self.minutes = float(m.group(5)), float(m.group(6)) * 1000.0, float(m.group(7))   # the log says "1.2k tok/s"
                 self.points.append({"stage": self.stage, "step": step, "total": total, "loss": loss,
                                     "lr": self.lr, "tps": self.tps, "min": self.minutes})
         elif m := VAL.search(line):

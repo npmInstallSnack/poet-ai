@@ -22,6 +22,38 @@ from . import qwen_data as D
 from .paths import CKPT
 
 
+def answer_loss(model, ids, att, lab):
+    """Summed cross-entropy over Ovid's answer tokens only -> (loss, number of answer tokens).
+
+    The obvious way, `model(...).logits`, scores EVERY position against all ~152,000 words and then throws most of it away
+    (the question, the notes and the padding are not trained on).  That one tensor, and its gradient, is gigabytes for a
+    batch of long examples.  Instead run the transformer, pick out the hidden states at the answer positions, and apply the
+    output layer to just those.  The loss is identical; the memory is a fraction."""
+    import torch.nn.functional as F
+    tgt = lab[:, 1:]
+    keep = tgt != -100
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    inner, head = getattr(base, "model", None), getattr(base, "lm_head", None)
+    if inner is None or head is None:                              # an unfamiliar architecture: the plain way
+        logits = model(input_ids=ids, attention_mask=att).logits[:, :-1]
+        return F.cross_entropy(logits[keep].float(), tgt[keep], reduction="sum"), int(keep.sum())
+    hid = inner(input_ids=ids, attention_mask=att).last_hidden_state[:, :-1]
+    return F.cross_entropy(head(hid[keep]).float(), tgt[keep], reduction="sum"), int(keep.sum())
+
+
+def gb_in_use(device) -> str:
+    """'12.3' (GB the GPU is holding) or '' when it cannot be measured; shown in the log so a run that is swapping is obvious."""
+    try:
+        import torch
+        if device.type == "mps":
+            return f"{torch.mps.driver_allocated_memory() / 1e9:.1f}"
+        if device.type == "cuda":
+            return f"{torch.cuda.max_memory_allocated() / 1e9:.1f}"
+    except Exception:
+        pass
+    return ""
+
+
 def get_args(argv):
     ap = argparse.ArgumentParser(prog="python -m ovid qwen train", description=__doc__.split("\n\n")[0])
     ap.add_argument("--base", default=Q.BASES[1][0], help="Hugging Face id or a local folder")
@@ -138,10 +170,7 @@ def main(argv: list[str] | None = None) -> None:
 
     def loss_sum(rows):
         ids, att, lab = batch_of(rows)
-        logits = model(input_ids=ids, attention_mask=att).logits[:, :-1]
-        tgt = lab[:, 1:]
-        keep = tgt != -100
-        return F.cross_entropy(logits[keep].float(), tgt[keep], reduction="sum"), int(keep.sum())
+        return answer_loss(model, ids, att, lab)
 
     def evaluate() -> float:
         model.eval()
@@ -189,6 +218,7 @@ def main(argv: list[str] | None = None) -> None:
             if r:
                 rows.append(r)
         n_target = sum(sum(m) for _, m in rows)
+        rows.sort(key=lambda r: len(r[0]))                      # similar lengths together: less padding (the sum over the step is the same)
         for i in range(0, len(rows), B):
             s, _ = loss_sum(rows[i:i + B])
             (s / n_target).backward()                           # one average over every answer token in the step
@@ -199,10 +229,13 @@ def main(argv: list[str] | None = None) -> None:
         torch.nn.utils.clip_grad_norm_(params, 1.0)
         opt.step()
         opt.zero_grad(set_to_none=True)
+        if device.type == "mps" and step % 5 == 0:
+            torch.mps.empty_cache()                             # the Apple GPU allocator hoards memory; hand it back so the Mac does not swap
         if step % a.log_every == 0 or step == steps:
             dt = (time.time() - tlast) / max(win, 1)
             print(f"step {step:6d}/{steps} | loss {run_loss / max(run_n, 1):.3f} | lr {lr_at(step):.2e} | "
-                  f"{dt:.2f}s/step | {tok_count / max(win, 1) / max(dt, 1e-6) / 1e3:.1f}k tok/s | {(time.time() - t0) / 60:.1f} min",
+                  f"{dt:.2f}s/step | {tok_count / max(win, 1) / max(dt, 1e-6) / 1e3:.1f}k tok/s"
+                  + (f" | mem {mem} GB" if (mem := gb_in_use(device)) else "") + f" | {(time.time() - t0) / 60:.1f} min",
                   flush=True)
             run_loss, run_n, tlast, tok_count, win = 0.0, 0, time.time(), 0, 0
         if a.max_minutes and (time.time() - t0) / 60 >= a.max_minutes:

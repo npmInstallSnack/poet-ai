@@ -208,3 +208,31 @@ def test_training_stops_early_once_validation_stops_improving_and_keeps_the_best
     assert "stopping early at step 6" in out and "step     40/40" not in out
     meta = Q.read_meta(tmp_path / "t-early")
     assert meta["steps"] == 6 and (tmp_path / "t-early" / "adapter_config.json").exists()
+
+
+def test_answer_only_loss_equals_the_full_logits_loss_and_trains_lora(tiny):
+    import torch
+    import torch.nn.functional as F
+    from peft import LoraConfig, get_peft_model
+    from ovid import qwen as Q, qwen_train as QT
+    torch.manual_seed(0)
+    base = Q.load_base(str(tiny), torch.float32)
+    ids = torch.randint(5, 250, (3, 14)); att = torch.ones_like(ids); att[2, 9:] = 0          # one padded row
+    lab = ids.clone(); lab[:, :6] = -100; lab[2, 9:] = -100                                  # only the "answer" is trained
+
+    def naive(m):
+        lg = m(input_ids=ids, attention_mask=att).logits[:, :-1]; t = lab[:, 1:]; k = t != -100
+        return F.cross_entropy(lg[k].float(), t[k], reduction="sum"), int(k.sum())
+    want, n = naive(base)
+    got, m = QT.answer_loss(base, ids, att, lab)
+    assert m == n and torch.allclose(got, want, rtol=1e-4, atol=1e-4)
+    peft = get_peft_model(base, LoraConfig(r=4, lora_alpha=8, target_modules=["q_proj", "v_proj"], task_type="CAUSAL_LM"))
+    for p in peft.parameters():                                                                # make LoRA B non-zero so it matters
+        if p.requires_grad:
+            torch.nn.init.normal_(p, std=0.05)
+    want2, _ = naive(peft)
+    got2, _ = QT.answer_loss(peft, ids, att, lab)
+    assert torch.allclose(got2, want2, rtol=1e-4, atol=1e-4) and not torch.allclose(got2, want, atol=1e-3)
+    got2.backward()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in peft.parameters() if p.requires_grad)
+    assert QT.gb_in_use(torch.device("cpu")) == ""

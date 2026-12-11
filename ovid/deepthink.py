@@ -47,6 +47,23 @@ DEEP_SYSTEM = (
     "never say it is beyond you."
 )
 
+GROUNDED = (
+    " LIBRARY RULE: when [Library note(s)] are given they are the ONLY source of facts about the subject. Name nothing, date nothing and "
+    "describe nothing that they do not say: no extra people, places, battles, relatives, dates or causes, however plausible. Anything "
+    "else you might know goes under 'unsure' and is NOT stated as fact. If the notes are short, the answer is short (this overrides any length target). If they only "
+    "partly answer the question, say what they cover and plainly say your notes stop there."
+)
+
+
+def trim_sentence(text: str) -> str:
+    """A reply that hit the token limit ends mid-sentence: cut it back to the last full sentence (or heading line)."""
+    t = text.rstrip()
+    if not t or re.search(r"[.!?\"”’)\]*_]$", t):
+        return text
+    cut = max(t.rfind(". "), t.rfind("! "), t.rfind("? "), t.rfind(".\n"), t.rfind("!\n"), t.rfind("?\n"))
+    return t[:cut + 1].rstrip() if cut >= 12 else t
+
+
 _JUNK = re.compile(r"\b(?:i do not follow|say it again|i don'?t understand|pressed a key|as if explaining|beyond what a (?:real )?poet|i cannot (?:help|answer|assist)|i can'?t (?:help|answer))", re.I)
 
 
@@ -96,6 +113,7 @@ def run(model, history: list, line: str, note: str | None, s: dict, gen: dict, c
         except Exception as e:                         # not enough memory for a second copy, no network for the base, ...
             gen["thinking_note"] = f"Could not load the plain Qwen ({type(e).__name__}); using your Ovid model instead."
     question = user_content(line, note)
+    rule = GROUNDED if note else ""
     context = _turns(history, int(s.get("memory", 6)))
     rounds: list[dict] = []
     t0 = time.time()
@@ -119,7 +137,7 @@ def run(model, history: list, line: str, note: str | None, s: dict, gen: dict, c
         def on_text(t: str, r=r) -> None:
             r["text"] = verdict(t)[0]
 
-        raw = model.complete(THINK_SYSTEM + system_extras(s), context + [(ask, None)], s, on_text, cancelled, 450, 0.5)
+        raw = model.complete(THINK_SYSTEM + rule + system_extras(s), context + [(ask, None)], s, on_text, cancelled, 450, 0.5)
         r["text"], tag = verdict(raw)
         if cancelled():
             break
@@ -142,25 +160,35 @@ def run(model, history: list, line: str, note: str | None, s: dict, gen: dict, c
     gen["thinking"]["secs"] = round(time.time() - t0, 1)
     if cancelled():
         return ""
-    return _write(model, context, question, notes, s, gen, cancelled)
+    return _write(model, context, question, notes, s, gen, cancelled, rule, note)
 
 
-def _write(model, context: list, question: str, notes: str, s: dict, gen: dict, cancelled) -> str:
+def _done(gen: dict, text: str) -> str:
+    text = trim_sentence(text)
+    gen["text"] = text
+    return text
+
+
+def _write(model, context: list, question: str, notes: str, s: dict, gen: dict, cancelled, rule: str = "", note: str | None = None) -> str:
     def stream(t: str) -> None:
         gen["text"] = t
 
     mem = f"[Your private notes]\n{notes.strip()[:3500]}\n\n" if notes.strip() else ""
     base = f"{question}\n\n{mem}Now write the deep-dive answer."
     tokens = int(s.get("deep_tokens", 1000))
-    out = model.complete(DEEP_SYSTEM + system_extras(s), context + [(base, None)], s, stream, cancelled, tokens, 0.55)
-    if cancelled() or words(out) >= MIN_WORDS:
-        return out
+    min_words = MIN_WORDS
+    if note:                                           # grounded: never pad past what the notes can support
+        tokens = min(tokens, max(260, 7 * words(note) + 160))
+        min_words = 50
+    DEEP = DEEP_SYSTEM + rule
+    out = model.complete(DEEP + system_extras(s), context + [(base, None)], s, stream, cancelled, tokens, 0.55)
+    if cancelled() or words(out) >= min_words:
+        return _done(gen, out)
     # attempt 2: it deflected or stopped early.  Insist, and start the reply for it so it cannot open with a refusal.
-    again = base + (f"\n\nYour last attempt was only {words(out)} words, far too short. Write at least 350 words, in 3 to 5 bold-headed "
-                    "sections, and answer the question directly: it is something you know well.")
-    out2 = model.complete(DEEP_SYSTEM + system_extras(s), context + [(again, None)], s, stream, cancelled, tokens, 0.65, "**")
-    if cancelled() or words(out2) >= MIN_WORDS:
-        return out2
+    again = base + (f"\n\nYour last attempt was only {words(out)} words, far too short. {'Write at least 350 words, in 3 to 5 bold-headed sections, and answer the question directly: it is something you know well.' if not note else 'Answer the question directly from the library notes only.'}")
+    out2 = model.complete(DEEP + system_extras(s), context + [(again, None)], s, stream, cancelled, tokens, 0.65, "**")
+    if cancelled() or words(out2) >= min_words:
+        return _done(gen, out2)
     # attempt 3: build the dive one section at a time; each paragraph is short, which every model can do
     heads = headings(notes) or ["The short answer", "The heart of it", "Why it matters"]
     parts: list[str] = []
@@ -169,8 +197,8 @@ def _write(model, context: list, question: str, notes: str, s: dict, gen: dict, 
             break
         ask = (f"{question}\n\n{mem}Write ONE section of the deep dive, titled \"{h}\": 90 to 140 words of concrete, specific, "
                f"helpful explanation in your own voice. {'Open with a direct answer to the question. ' if i == 0 else ''}Write only the paragraph, no title.")
-        body = model.complete(DEEP_SYSTEM + system_extras(s), context + [(ask, None)], s, None, cancelled, 260, 0.6).strip()
+        body = model.complete(DEEP + system_extras(s), context + [(ask, None)], s, None, cancelled, 260, 0.6).strip()
         if body and not is_junk(body):
             parts.append(f"**{h}**\n{body}")
             gen["text"] = "\n\n".join(parts)
-    return "\n\n".join(parts) if parts else (out2 or out)
+    return _done(gen, "\n\n".join(parts) if parts else (out2 or out))

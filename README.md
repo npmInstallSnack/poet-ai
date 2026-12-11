@@ -337,3 +337,11 @@ on your machine.
 - **Faithfulness:** Qwen now gets the top few notes (best first) with a stricter "answer only from the notes, say so if they do not cover it" prompt. Answers containing years, numbers or names that appear in none of the notes, your question or the chat get an amber "Not in my notes: check these" chip.
 - **Training:** the library option adds `rag_multi` (right note beside a distractor), `rag_gap` (note covers only part of the question) and `memory` examples (use, ignore when irrelevant, recall, none saved, never invent facts about you).
 - **Train the helper (optional):** `python -m ovid helper data` previews the examples and `python -m ovid helper train --steps 150` teaches a small Qwen (0.5B by default) to be the helper, with a short prompt. Or use the *Train the helper* box in Settings, Helper. The built-in rules keep working either way, and the app falls back to them if the trained model cannot load.
+
+### Look first (library-centred answers)
+
+Qwen no longer just receives whatever the search found. For each question the app builds a short list of library subjects that might be relevant ("1. Hector [myth]: ...") and Ovid first picks what to read (`Look: 2`, or `Look: none` for small talk, thanks, Latin lessons or modern topics). Only the notes he chose go into his answer. If he says none but the best subject is a strong match, it is read anyway. Each answer shows "Looked through N subjects: read ...". Settings, Chat, *Look through the library first* turns the step off (he is then simply handed the best notes). Training: the library option adds `look` examples (a question, a subject list, and the right pick or none); retrain the chat stage to teach it. Deep think now gets the same notes with a "facts only from the notes" rule, writes a short answer when the notes are short, and never ends mid-sentence.
+
+### Training stops when it is at its best
+
+Qwen training checks validation loss every 50 steps (`--eval-every`) and always keeps the best version, not the last. It now also stops early: after 3 checks in a row with no real improvement (`--patience 3`, `--min-delta 0.005`; `--patience 0` turns it off) it quits and keeps the best one, so a run whose validation loss bottoms out around step 200 does not keep memorising until step 400. The setting is in the Train tab ("Stop early after").

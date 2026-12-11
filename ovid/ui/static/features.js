@@ -55,6 +55,7 @@ async function openSettings(tab) {
       setRow('Repetition penalty', 'Above 1 discourages loops. Quoting a library note ignores it.', slider(1, 1.6, 0.01, s.repetition, v => setSetting({ repetition: v }), v => v.toFixed(2))),
       setRow('Maximum answer length', 'In tokens (about 4 characters each).', slider(40, 500, 10, s.max_len, v => setSetting({ max_len: v }))),
       setRow('Memory', 'How many earlier exchanges Ovid remembers.', slider(0, 12, 1, s.memory, v => setSetting({ memory: v }))),
+      setRow('Look through the library first', 'Qwen sees a list of library subjects that might fit your question and chooses what to read before it answers (it may choose none, e.g. for small talk). Turn off and it is simply handed the best notes.', toggle(s.library_look !== false, v => setSetting({ library_look: v }))),
       setRow('Notes per answer', 'How many library notes a Qwen model sees with each question (best first). More gives it more to choose from; one is the strictest.', slider(1, 5, 1, s.library_k || 3, v => setSetting({ library_k: v }))),
       setRow('Use the library', 'Look up poems, myths, stats and your notes.', toggle(s.library, v => setSetting({ library: v }))),
       setRow('Deep think', S.stage === 'qwen' ? 'Ovid thinks privately for a few rounds, then writes a much longer, detailed answer. Also: start a message with /deep.' : 'Needs a Qwen model (pick one from the model menu). Also: start a message with /deep.', toggle(!!s.deep_think, v => setSetting({ deep_think: v }).then(updateComposer))),

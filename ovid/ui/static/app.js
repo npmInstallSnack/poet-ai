@@ -270,6 +270,7 @@ function renderMessage(m, i, last) {
   if (m.note) col.append(citeCard(m.note));
   if (m.images && m.images.length) col.append(imageGrid(m));
   if (m.checks && m.checks.length) col.append(checkChips(m.checks));
+  if (m.look && m.look.subjects && m.look.subjects.length) col.append(lookLine(m.look));
   if (m.facts && m.facts.length) col.append(factChip(m.facts));
   if (!pending && m.text && !m.error && S.settings.atlas !== false) { const slot = h('div', { class: 'atlas-slot' }); col.append(slot); fillAtlas(slot, m.text); }
   if (!pending) {
@@ -299,6 +300,13 @@ function paintImgProgress(g) {
   const col = $(`.msg[data-i="${g.i}"] .bubble-col`); if (!col) return; let ph = $('.imgph', col);
   if (!ph) { ph = h('div', { class: 'imgph' }, h('div', { class: 'shimmer' }), h('small', {}), h('div', { class: 'progress run' }, h('i'))); col.querySelector('.bubble').after(ph); }
   $('small', ph).textContent = g.status || 'Painting…'; const bar = $('.progress i', ph); bar.style.width = g.progress != null ? Math.round(g.progress * 100) + '%' : '35%';
+}
+function lookLine(lk) {
+  const names = lk.subjects.map(x => x.head), read = (lk.picked || []).map(i => names[i - 1]).filter(Boolean);
+  const el = h('div', { class: 'look-line', title: 'Subjects the library offered: ' + names.join(', ') },
+    icon('book'), h('span', {}, `Looked through ${names.length} subject${names.length === 1 ? '' : 's'}: `),
+    read.length ? h('b', {}, 'read ' + read.join(', ') + (lk.forced ? ' (the best match, so it was read anyway)' : '')) : h('span', {}, 'read none'));
+  return el;
 }
 function factChip(facts) {
   return h('div', { class: 'qchips' }, h('div', { class: 'qchip partial', title: 'Ovid was told to use only his library notes. These specifics are not in them, in the question, or in the conversation, so they may be invented.' },
@@ -530,7 +538,7 @@ const TP_DEFAULT = { mode: 'chat', preset: 'medium', pretrain_steps: 6000, sft_s
   device: 'auto', precision: 'auto', block_size: 0, eval_every: 500, eval_every_chat: 250, log_every: 50, seed: 1337, max_minutes: 0, replicas: 1, sync_every: 50,
   avg_params_only: false, resume: false, from_sft: false, skip_prepare: false, library: true, library_holdout: 0.1, sft_holdout: 0 };
 const QP_DEFAULT = { base: 'Qwen/Qwen2.5-1.5B-Instruct', name: '', steps: 400, lr: 0.0002, warmup: 0.05, batch_size: 2, grad_accum: 8, max_len: 640, rank: 16, alpha: 32, dropout: 0.05,
-  targets: 'all', eval_every: 100, log_every: 10, val_frac: 0.05, seed: 1337, max_minutes: 0, device: 'auto', precision: 'auto', grad_checkpoint: false, library: true,
+  targets: 'all', eval_every: 50, patience: 3, log_every: 10, val_frac: 0.05, seed: 1337, max_minutes: 0, device: 'auto', precision: 'auto', grad_checkpoint: false, library: true,
   library_holdout: 0.1, dialogue: false, rebuild_data: false, from_adapter: '', max_repeats: 4 };
 const T = { opts: null, family: localStorage.getItem('ovid.family') || 'scratch', qp: Object.assign({}, QP_DEFAULT, JSON.parse(localStorage.getItem('ovid.qp') || '{}')), tp: Object.assign({}, TP_DEFAULT, JSON.parse(localStorage.getItem('ovid.tp') || '{}')), job: null, pts: [], evs: [], lines: 0, runs: [], viewRun: null, timer: null, previewTimer: null };
 
@@ -582,7 +590,7 @@ async function renderTrain() {
         wantPre ? tnum('eval_every', 'Check progress every', 'steps (measures validation loss)', { min: 1 }) : null,
         wantChat ? tnum('sft_steps', 'Chat steps', 'Fine-tuning steps.', { min: 1, step: 50 }) : null,
         wantChat ? tnum('eval_every_chat', 'Check progress every', 'steps in chat stage', { min: 1 }) : null),
-      wantChat ? h('div', { style: 'margin-top:6px' }, tcheck('library', 'Teach it to use the library', 'Adds examples that quote retrieved poems and your notes, use the best of several notes, admit when the notes only cover part of a question, and use your memory notes.'),
+      wantChat ? h('div', { style: 'margin-top:6px' }, tcheck('library', 'Teach it to use the library', 'Adds examples that quote retrieved poems and your notes, look through a list of library subjects and choose what to read, use the best of several notes, admit when the notes only cover part of a question, and use your memory notes.'),
         tcheck('from_sft', 'Continue from the current chat model', 'Instead of restarting from the pre-trained weights.'),
         tcheck('skip_prepare', 'Skip rebuilding the chat data', 'Faster if nothing changed since last time.')) : null,
       wantPre ? tcheck('resume', 'Resume the last pre-training run', 'Continue where a stopped run left off.') : null),
@@ -673,7 +681,8 @@ function qwenLeft(o, busy, familyCard) {
         tnum('grad_accum', 'Gradient accumulation', 'Examples per step = batch × this.', { min: 1, step: 1 }),
         tnum('max_len', 'Longest example (tokens)', 'Longer ones are skipped.', { min: 64, step: 64 }),
         tnum('warmup', 'Warmup', 'Fraction of steps ramping up.', { min: 0, max: 0.5, step: 0.01 }),
-        tnum('eval_every', 'Check progress every', 'steps. The newest version is saved each time.', { min: 1 }),
+        tnum('eval_every', 'Check progress every', 'steps. The best version so far is saved each time.', { min: 1 }),
+        tnum('patience', 'Stop early after', 'checks with no improvement (0 = never). The best version is always kept.', { min: 0 }),
         tnum('val_frac', 'Validation split', 'Share of conversations held out.', { min: 0.01, max: 0.4, step: 0.01 }),
         tnum('max_minutes', 'Time limit (minutes)', '0 = no limit.', { min: 0 }),
         tnum('seed', 'Seed', '', { min: 0 }),

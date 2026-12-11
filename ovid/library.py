@@ -236,6 +236,25 @@ class Library:
                 out.append(h)
         return out
 
+    def subjects(self, query: str, n: int = 6, exclude: set[str] | None = None) -> list[Hit]:
+        """The subjects that might be relevant to a question, best first: a looser net than `retrieve_many`, because these
+        are only shown to the model as a list of titles so it can decide what to read.  One entry per title."""
+        hits = self.search(query, k=n * 3, exclude=exclude)
+        if not hits:
+            return []
+        top = hits[0].score
+        out: list[Hit] = []
+        seen: set[str] = set()
+        for h in hits:
+            key = (h.entry.head or h.entry.id).lower()
+            if key in seen or h.score < 2.0 or h.coverage < 0.2 or h.score < 0.2 * top:
+                continue
+            seen.add(key)
+            out.append(h)
+            if len(out) >= n:
+                break
+        return out
+
     def retrieve(self, query: str, exclude: set[str] | None = None, veto: bool = True) -> Hit | None:
         """The best hit, only if it is good enough to be worth showing to the model.  Hits from poems, myths and stats
         are vetoed when the question is one the persona already answers well; your own notes are never vetoed."""

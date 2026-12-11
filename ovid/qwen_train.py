@@ -39,7 +39,9 @@ def get_args(argv):
     ap.add_argument("--device", default="auto")
     ap.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp32"])
     ap.add_argument("--grad-checkpoint", action="store_true", help="use less memory, a bit slower")
-    ap.add_argument("--eval-every", type=int, default=100)
+    ap.add_argument("--eval-every", type=int, default=50)
+    ap.add_argument("--patience", type=int, default=3, help="stop early after this many checks in a row without a real improvement in validation loss (0 = never); the best version is kept either way")
+    ap.add_argument("--min-delta", type=float, default=0.005, help="how much lower validation loss must get to count as an improvement")
     ap.add_argument("--val-frac", type=float, default=0.05)
     ap.add_argument("--log-every", type=int, default=10)
     ap.add_argument("--max-minutes", type=float, default=0)
@@ -171,6 +173,7 @@ def main(argv: list[str] | None = None) -> None:
             return a.lr * step / w
         return a.lr * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * (step - w) / max(1, steps - w))))
 
+    stale, best_step, early = 0, 0, False
     best, t0, tlast, run_loss, run_n, tok_count, win = float("inf"), time.time(), time.time(), 0.0, 0, 0, 0
     model.train()
     v0 = evaluate()
@@ -208,10 +211,19 @@ def main(argv: list[str] | None = None) -> None:
         if step % a.eval_every == 0 or step == steps or stop["now"]:
             v = evaluate()
             print(f"  >> val mix {v:.3f}", flush=True)
+            if v < best - a.min_delta:
+                stale = 0
+            else:
+                stale += 1
             if v < best:                                        # keep the BEST version, not the last: later steps may
-                best = v                                        # start to memorise the training answers
+                best, best_step = v, step                       # start to memorise the training answers
                 save(tmp_dir, step, v)
                 print(f"     (best so far, saved at step {step})", flush=True)
+            if a.patience and stale >= a.patience and not stop["now"] and step < steps:
+                print(f"    validation has not improved for {stale} checks: stopping early at step {step} "
+                      f"(the best version, from step {best_step}, is kept; training any longer only memorises)", flush=True)
+                early = True
+                break
 
     final = evaluate()
     print(f"  final val mix {final:.3f}  (best {min(best, final):.3f})", flush=True)

@@ -34,7 +34,7 @@ SYSTEM = (
 WEIGHTS = {
     "persona": 0.22, "threads": 0.17, "confused": 0.04, "offtopic": 0.05, "recite": 0.04, "translate": 0.03,
     "latin_dict": 0.07, "myth": 0.08, "english": 0.03,
-    "rag_poem": 0.08, "rag_notes": 0.12, "rag_ignore": 0.05, "rag_multi": 0.06, "rag_gap": 0.04, "memory": 0.05,
+    "rag_poem": 0.08, "rag_notes": 0.12, "rag_ignore": 0.05, "rag_multi": 0.06, "rag_gap": 0.04, "memory": 0.05, "look": 0.07,
     "defer": 0.05, "cite": 0.04, "cite_none": 0.03,
 }
 DIALOGUE_WEIGHT = 0.04          # used only when the novel dialogue is switched on
@@ -64,6 +64,52 @@ def system_extras(s: dict) -> str:
         out.append("The person has also given you these instructions. Follow them as long as they do not conflict with the "
                    "rules above or make you invent a quotation:\n" + custom)
     return ("\n\n" + "\n\n".join(out)) if out else ""
+
+
+# ------------------------------------------------------------------------------------------------------------
+# "Look first": before answering, the model sees a short list of library subjects that might be relevant to the question
+# and decides which ones to read.  Only the chosen notes go into the answer pass.  Trained (rag_data.build_look) and used
+# at run time (lookup.choose) with exactly this wording.
+LOOK_SYSTEM = (
+    "You are Ovid's librarian, the step that runs before he answers. Below the question is a list of subjects in his "
+    "library that might be relevant. Decide which ones to read before he answers. Reply with only one line: "
+    "\"Look: 2\" or \"Look: 1, 3\" (at most three numbers), or \"Look: none\". Read a subject whenever it is about what "
+    "was asked, and always read one when the question is about a person, place, myth, poem, date or event from his life "
+    "or world. Say none only for small talk, thanks, opinions, a Latin lesson, a modern topic, or when no subject fits."
+)
+LOOK_NONE = "Look: none"
+
+
+def subjects_block(cands: list) -> str:
+    """cands: library Hits (best first) -> numbered one-line subjects."""
+    lines = []
+    for i, h in enumerate(cands, 1):
+        e = h.entry
+        body = re.sub(r"\s+", " ", e.body).strip()
+        snip = (body[:70].rsplit(" ", 1)[0] + "...") if len(body) > 70 else body
+        lines.append(f"{i}. {e.head or e.id} [{e.kind}]: {snip}")
+    return "\n".join(lines)
+
+
+def look_user(q: str, cands: list) -> str:
+    return f"Question: {q}\n\nLibrary subjects:\n{subjects_block(cands)}\n\nWhich should be read first?"
+
+
+def look_answer(picks: list[int]) -> str:
+    return "Look: " + ", ".join(str(i) for i in picks) if picks else LOOK_NONE
+
+
+def parse_look(text: str, n: int) -> list[int] | None:
+    """'Look: 1, 3' -> [1, 3];  'Look: none' -> [];  anything else -> None (the model did not follow the format)."""
+    m = re.search(r"look\s*:\s*([^\n]*)", text or "", re.I)
+    if not m:
+        return None
+    body = m.group(1).strip().lower()
+    nums = [int(x) for x in re.findall(r"\d+", body)]
+    nums = [x for x in dict.fromkeys(nums) if 1 <= x <= n][:3]
+    if nums:
+        return nums
+    return [] if body.startswith(("none", "nothing", "no ")) or body in ("", ".") else None
 
 
 def user_content(q: str, note: str | None) -> str:
@@ -127,7 +173,7 @@ def encode(tok, turns: list, max_len: int) -> tuple[list[int], list[int]] | None
 def build_examples(seed: int = 1337, library: bool = True, library_holdout: float = 0.1, rebuild: bool = False,
                    say=print) -> dict[str, list[dict]]:
     """-> {category: [{"turns": [...], "group": str|None}]}.  Cached in data/processed/qwen_sft.json."""
-    key = {"seed": seed, "library": library, "holdout": library_holdout, "v": 3}
+    key = {"seed": seed, "library": library, "holdout": library_holdout, "v": 4}
     if CACHE.exists() and not rebuild:
         try:
             blob = json.loads(CACHE.read_text(encoding="utf8"))

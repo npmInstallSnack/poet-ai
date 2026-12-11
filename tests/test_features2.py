@@ -517,3 +517,106 @@ def test_helper_training_data_is_valid_and_matches_the_apps_prompt():
     assert val and set(weights) == set(HT.WEIGHTS) and D.draw(train, weights, random.Random(2))
     full, compact = H.system_prompt({"theme": "dark"}), H.system_prompt({"theme": "dark"}, compact=True)
     assert len(compact) < len(full) / 2 and "[remember:" in compact and "Library tab" in full
+
+
+def _look_lib():
+    from ovid import library as L
+    return L.Library([L.Entry(id=f"n:{i}", kind="geo", title=t, text=x, group="G") for i, (t, x) in enumerate([
+        ("Tomis", "Tomis is a cold town on the Black Sea where I was sent by Augustus."),
+        ("Tomis winter", "The winter at Tomis froze the Danube solid and the wine too."),
+        ("Sulmo", "Sulmo is the hill town of the Paeligni where I was born in 43 BC."),
+        ("Hector", "Hector was the eldest son of Priam and Hecabe and husband of Andromache."),
+        ("Rome", "Rome was my city of verse, dinners and gossip.")] * 2)])
+
+
+def test_library_lists_relevant_subjects_and_the_look_reply_is_parsed():
+    from ovid import qwen_data as D
+    lib = _look_lib()
+    cands = lib.subjects("Tell me about Tomis and the Black Sea", n=6)
+    assert 1 <= len(cands) <= 6 and cands[0].entry.title.startswith("Tomis")
+    assert len({h.entry.head for h in cands}) == len(cands)                    # one line per subject
+    block = D.look_user("Where is Tomis?", cands)
+    assert "Library subjects:" in block and block.count("\n1. ") == 1 and "[geo]" in block
+    assert D.parse_look("Look: 2", 5) == [2] and D.parse_look("look: 1, 3, 9", 5) == [1, 3]
+    assert D.parse_look("Look: none", 5) == [] and D.parse_look("Look: 1,2,3,4", 5) == [1, 2, 3]
+    assert D.parse_look("I think you should read Tomis", 5) is None and D.parse_look("Look: banana", 5) is None
+    assert D.look_answer([1, 3]) == "Look: 1, 3" and D.look_answer([]) == "Look: none"
+
+
+def test_look_first_lets_the_model_choose_but_forces_a_strong_match():
+    from ovid import lookup
+
+    class M:
+        def __init__(self, said): self.said, self.calls = said, []
+        def complete(self, system, turns, *a, **k):
+            self.calls.append((system, turns)); return self.said
+    lib = _look_lib()
+    q = "Tell me about Tomis and the Black Sea"
+    m = M("Look: 1")
+    hits, info = lookup.choose(m, lib, [], q, {}, k=3)
+    assert [h.entry.title for h in hits] == [info["subjects"][0]["head"]] and info["picked"] == [1] and not info["forced"]
+    assert "Library subjects:" in m.calls[0][1][0][0] and "librarian" in m.calls[0][0]
+    for said in ("Look: none", "I would rather chat"):                          # the model declines or ignores the format: strong match is forced
+        hits, info = lookup.choose(M(said), lib, [], q, {}, k=3)
+        assert info["forced"] and len(hits) == 1 and hits[0].entry.title.startswith("Tomis")
+    hits, info = lookup.choose(M("Look: none"), lib, [], "thanks, that was lovely", {}, k=3)       # no subjects at all: nothing to read
+    assert hits == [] and info["subjects"] == []
+
+    class Boom:
+        def complete(self, *a, **k): raise RuntimeError("oom")
+    hits, info = lookup.choose(Boom(), lib, [], q, {}, k=3)                     # a failing look step never breaks the answer
+    assert hits and info["forced"]
+
+
+def test_look_training_examples_pick_the_right_subject_or_none(monkeypatch):
+    import random
+    from ovid import qwen_data as D, rag_data as R, library as L
+    lib = _look_lib()
+    monkeypatch.setattr(L, "HOLDOUT_FILE", __import__("pathlib").Path(__import__("tempfile").mkdtemp()) / "h.json")
+    from ovid.convo import Ex
+    base = {"offtopic": [Ex([("What do you think of rocket ships and the weather?", "Far from my world, friend.")], "o")] * 3,
+            "persona": [Ex([("Hello there", "Salve!")], "p")]}
+    out = R.build_rag(base, random.Random(1), holdout=0, lib=lib, n_poem=0, n_ignore=0, n_multi=2, n_gap=1)["look"]
+    assert out, "no look examples were made"
+    ex = next(e for e in out if e.turns[0][1] != "Look: none")
+    msgs = D.messages_for(ex.turns)
+    assert msgs[0]["content"] == D.LOOK_SYSTEM and msgs[1]["content"].startswith("Question:") and msgs[2]["content"].startswith("Look: ")
+    n = int(msgs[2]["content"].split(":")[1].split(",")[0])
+    assert f"\n{n}. " in msgs[1]["content"]
+    assert "look" in D.WEIGHTS
+
+
+def test_deep_think_stays_inside_the_notes_and_never_ends_mid_sentence():
+    from ovid import deepthink as DT
+    assert DT.trim_sentence("He was a prince. He fought at the riv") == "He was a prince."
+    assert DT.trim_sentence("Complete sentence.") == "Complete sentence." and DT.trim_sentence("**Heading**") == "**Heading**"
+    assert "ONLY source of facts" in DT.GROUNDED and "overrides any length target" in DT.GROUNDED
+    seen = []
+
+    class M:
+        def complete(self, system, turns, s, on_text=None, cancelled=lambda: False, max_new=260, temp=0.2, prefix=""):
+            seen.append((system, max_new))
+            return "Hector was the eldest son of Priam. " * 9 + "He fought at the riv"
+    out = DT._write(M(), [], "[Library note]\nHector was Priam's son.\n[/Library note]\n\nWho was Hector?", "", {"deep_tokens": 1000},
+                    {}, lambda: False, DT.GROUNDED, "Hector was Priam's son and husband of Andromache.")
+    assert out.endswith("Priam.") and len(seen) == 1                            # one pass: ~60 words is enough when grounded
+    assert "ONLY source of facts" in seen[0][0] and seen[0][1] < 1000           # shorter budget than the open-ended default
+
+
+def test_look_first_is_a_setting_the_helper_can_flip():
+    from ovid.ui import helper_rules as R, store
+    assert store.DEFAULTS["library_look"] is True
+    ch = R.plan("turn off look first", {"library_look": True})["changes"]
+    assert ("library_look", "off") == ch[0][:2]
+
+
+def test_look_examples_are_mostly_reads_with_a_minority_of_none():
+    import random, tempfile, pathlib
+    from ovid import rag_data as R, library as L
+    from ovid.convo import Ex
+    lib = _look_lib()
+    L.HOLDOUT_FILE = pathlib.Path(tempfile.mkdtemp()) / "h.json"
+    base = {"offtopic": [Ex([(f"what do you think of rocket ship number {i} and the weather?", "Far from my world.")], f"o{i}") for i in range(40)]}
+    out = R.build_rag(base, random.Random(2), holdout=0, lib=lib, n_poem=0, n_ignore=0, n_multi=1, n_gap=1)["look"]
+    none = sum(e.turns[0][1] == "Look: none" for e in out)
+    assert out and none <= 0.5 * (len(out) - none) + 20

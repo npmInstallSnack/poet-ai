@@ -40,6 +40,7 @@ DEFAULTS = {
     "atlas": True,                                    # show the timeline and map under answers that mention a date or place
     "latin_click": True,                              # click a Latin word for its dictionary entry
     "helper_trained": True,                           # use the trained helper (python -m ovid helper train) when one exists
+    "library_look": True,                             # Qwen: see a list of relevant library subjects and choose what to read before answering
     "use_memory": True,                               # let Ovid read the memory notes (what you and the helper saved about you)
     "qwen_engine": "auto",                            # auto | torch | mlx
     "stt_model": "base",                              # tiny | base | small (offline speech-to-text, if you use the mic fallback)

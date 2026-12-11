@@ -125,7 +125,7 @@ def build_rag(base: dict[str, list[Ex]], rng: random.Random, holdout: float = 0.
     poems = [e for e in lib.entries if e.kind.startswith("poem") and e.id not in held]
     notes = [e for e in lib.entries if not e.kind.startswith("poem") and e.id not in held]
     openers = [ex.turns[0] for ex in base.get("persona", []) if ex.turns[0][0].lower().startswith(("hello", "hi", "who are you", "how are you"))]
-    out: dict[str, list[Ex]] = {"rag_poem": [], "rag_notes": [], "rag_ignore": [], "rag_multi": [], "rag_gap": []}
+    out: dict[str, list[Ex]] = {"rag_poem": [], "rag_notes": [], "rag_ignore": [], "rag_multi": [], "rag_gap": [], "look": []}
 
     def add(cat: str, q: str, e_for_answer: Entry, hit: L.Hit | None = None) -> None:
         hits = [hit] if hit else lib.retrieve_many(q, k=3, exclude=held)         # the same notes the app would hand over
@@ -202,4 +202,38 @@ def build_rag(base: dict[str, list[Ex]], rng: random.Random, holdout: float = 0.
         d = rng.choice(unrelated)
         if t[0] and not set(L.terms(t[0], query=True)) & set(L.terms(d.body)):       # really unrelated
             out["rag_ignore"].append(Ex([(t[0], t[1], d.note())] + list(ex.turns[1:]), f"dis:{ex.group}"))
+
+    # --- "look first": given a question and a list of possibly-relevant subjects, pick what to read (or nothing)
+    from .qwen_data import LOOK_SYSTEM, look_user, look_answer
+
+    def look_ex(q: str, cands: list, picks: list[int], tag: str) -> None:
+        out["look"].append(Ex([(look_user(q, cands), look_answer(picks), None, LOOK_SYSTEM)], f"look:{tag}"))
+
+    seeded = notes[:]
+    rng.shuffle(seeded)
+    pos_pool = seeded + poems[: max(600, len(seeded))]
+    for e in pos_pool:
+        qs = questions_for(lib, e, rng, 0)[:2] or (questions_for(lib, e, rng, 1) if e.kind.startswith("poem") else [])
+        for q in qs[:1 if e.kind.startswith("poem") else 2]:
+            cands = lib.subjects(q, n=6, exclude=held)
+            idx = [i + 1 for i, h in enumerate(cands) if h.entry.id == e.id]
+            if not idx:
+                continue
+            picks = idx[:1]
+            for i, h in enumerate(cands, 1):                    # a second subject that is genuinely about the same thing
+                if i != idx[0] and len(picks) < 2 and h.ok() and h.entry.kind == e.kind and h.score >= 0.6 * cands[idx[0] - 1].score:
+                    picks.append(i)
+            look_ex(q, cands, sorted(picks), e.id)
+    n_pos = len(out["look"])
+    n_none_max = max(20, int(0.45 * n_pos))                     # "none" is the minority: the model is meant to look
+    for ex in pool:
+        t = ex.turns[0]
+        if len(out["look"]) - n_pos >= n_none_max:
+            break
+        if not t[0] or len(t) > 2:
+            continue
+        cands = lib.subjects(t[0], n=6, exclude=held)
+        if not cands or cands[0].ok():                          # nothing to decide, or it really is about the library: not a "none"
+            continue
+        look_ex(t[0], cands, [], f"none:{ex.group}")
     return out

@@ -243,7 +243,7 @@ class Engine:
         self._gid += 1
         self._cancel = False
         self.gen = {"gid": self._gid, "chat": chat_id, "i": index, "text": "", "done": False, "error": None,
-                    "note": None, "stats": None, "stopped": False, "checks": [], "facts": [], "_q": line, "_history": history}
+                    "note": None, "stats": None, "stopped": False, "checks": [], "facts": [], "look": None, "_q": line, "_history": history}
         threading.Thread(target=self._work, args=(self.gen, history, line, s), daemon=True).start()
         return {"ok": True, "gid": self._gid}
 
@@ -258,7 +258,13 @@ class Engine:
                 lib = self.library() if (s["library"] and not raw) else None
                 if self.stage == "qwen":
                     prompt = ""
-                    hits = lib.retrieve_many(ask.retrieval_query(history, line), k=max(1, min(int(s.get("library_k", 3)), 5))) if lib is not None else []
+                    k = max(1, min(int(s.get("library_k", 3)), 5))
+                    hits = []
+                    if lib is not None and s.get("library_look", True) and hasattr(model, "complete"):
+                        from .. import lookup
+                        hits, gen["look"] = lookup.choose(model, lib, history, line, s, lambda: self._cancel, k)
+                    elif lib is not None:
+                        hits = lib.retrieve_many(ask.retrieval_query(history, line), k=k)
                     hit = hits[0] if hits else None
                 elif raw:
                     prompt = line.replace("\\n", "\n")
@@ -526,6 +532,7 @@ class Api:
         m["stats"] = g["stats"]
         m["checks"] = g.get("checks") or []
         m["facts"] = g.get("facts") or []
+        m["look"] = g.get("look")
         if g.get("thinking"):
             m["thinking"] = {"rounds": g["thinking"]["rounds"], "max": g["thinking"]["max"], "via": g["thinking"].get("via", ""), "secs": g["thinking"].get("secs", 0)}
         if g.get("kind") == "image":
@@ -1218,7 +1225,7 @@ class Api:
                             "--batch-size", str(n(p, "batch_size", 2, int, 1, 64)), "--grad-accum", str(n(p, "grad_accum", 8, int, 1, 256)),
                             "--max-len", str(n(p, "max_len", 640, int, 64, 8192)), "--rank", str(n(p, "rank", 16, int, 1, 512)),
                             "--alpha", str(n(p, "alpha", 32, float, 0.1, 2048)), "--dropout", str(n(p, "dropout", 0.05, float, 0, 0.5)),
-                            "--eval-every", str(n(p, "eval_every", 100, int, 1, 10**6)), "--log-every", str(n(p, "log_every", 10, int, 1, 10**4)),
+                            "--eval-every", str(n(p, "eval_every", 50, int, 1, 10**6)), "--patience", str(n(p, "patience", 3, int, 0, 100)), "--log-every", str(n(p, "log_every", 10, int, 1, 10**4)),
                             "--val-frac", str(n(p, "val_frac", 0.05, float, 0.01, 0.4)), "--seed", str(n(p, "seed", 1337, int, 0, 10**9)))
         dev, prec = p.get("device", "auto"), p.get("precision", "auto")
         if dev not in ("auto", "cpu", "mps", "cuda") or prec not in ("auto", "bf16", "fp32"):

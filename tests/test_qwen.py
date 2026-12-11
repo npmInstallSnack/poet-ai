@@ -193,3 +193,18 @@ def test_helper_training_and_the_app_using_the_trained_helper(tiny, tmp_path, mo
     assert "[theme:dark]" in j["text"]
     p = api.train_preview({"mode": "helper", "steps": 80, "base": str(tiny)})
     assert "helper" in p["commands"][0] and "--steps 80" in p["commands"][0]
+
+
+def test_training_stops_early_once_validation_stops_improving_and_keeps_the_best(tiny, tmp_path, monkeypatch, capsys):
+    from ovid import qwen as Q, qwen_data as D, qwen_train as QT
+    monkeypatch.setattr(Q, "CKPT", tmp_path); monkeypatch.setattr(QT, "CKPT", tmp_path)
+    data = {"persona": [{"turns": [["Were you exiled?", "Yes, I was. I begged Augustus."]], "group": f"p{i}"} for i in range(30)]}
+    cache = tmp_path / "cache.json"; cache.write_text(json.dumps({"key": {"seed": 1, "library": False, "holdout": 0.1}, "data": data}))
+    monkeypatch.setattr(D, "CACHE", cache)
+    # min-delta is impossibly large: the first check sets the baseline, the next two count as 'no improvement', so it stops at step 6, not 40
+    QT.main(["--base", str(tiny), "--name", "t-early", "--steps", "40", "--batch-size", "2", "--grad-accum", "1", "--max-len", "1800",
+             "--rank", "4", "--eval-every", "2", "--patience", "2", "--min-delta", "100", "--log-every", "2", "--device", "cpu", "--no-library"])
+    out = capsys.readouterr().out
+    assert "stopping early at step 6" in out and "step     40/40" not in out
+    meta = Q.read_meta(tmp_path / "t-early")
+    assert meta["steps"] == 6 and (tmp_path / "t-early" / "adapter_config.json").exists()

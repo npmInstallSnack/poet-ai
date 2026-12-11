@@ -54,7 +54,24 @@ PLACES = [
     ("sparta", "Sparta", 37.07, 22.43, "The city of Menelaus and Helen.", ["sparta", "spartan", "helen", "menelaus"]),
     ("olympus", "Mount Olympus", 40.09, 22.36, "Home of the gods in myth.", ["olympus", "olympian", "jupiter", "jove", "zeus"]),
 ]
-_PLACE_RE = {p[0]: re.compile(r"\b(?:" + "|".join(re.escape(a) for a in sorted(p[5], key=len, reverse=True)) + r")\b", re.I) for p in PLACES}
+# A pin lights up only when the answer names the place itself (or its people or an old name).  Figures who belong to ONE place
+# (Minos, Dido, Pyramus ...) light it too, marked as a "story link" so the page can say why.  Gods and heroes who are everywhere
+# (Apollo, Venus, Jupiter, Helen) never light a pin: "Apollo" does not mean Delos.
+STORY = {"troy": ["hector", "priam"], "crete": ["minos", "minotaur", "labyrinth", "daedalus", "icarus"], "naples": ["sibyl"],
+         "thebes": ["cadmus", "pentheus"], "colchis": ["medea", "jason", "argo", "argonauts", "golden fleece"], "cyprus": ["pygmalion"],
+         "egypt": ["isis", "cleopatra"], "carthage": ["dido"], "babylon": ["pyramus", "thisbe"]}
+NEVER = {"tomis": ["pontus"], "actium": ["cleopatra"], "thebes": ["narcissus"], "delos": ["apollo", "diana", "latona"],
+         "ephesus": ["ionia", "asia minor", "lydia", "arachne"], "sparta": ["helen", "menelaus"], "olympus": ["jupiter", "jove", "zeus"],
+         "cyprus": ["venus", "aphrodite"], "rome": ["roman", "romans"]}
+
+
+def _rx(words) -> re.Pattern | None:
+    words = sorted(words, key=len, reverse=True)
+    return re.compile(r"\b(?:" + "|".join(re.escape(a) for a in words) + r")\b", re.I) if words else None
+
+
+_PLACE_RE = {p[0]: _rx([a for a in p[5] if a not in STORY.get(p[0], []) and a not in NEVER.get(p[0], [])]) for p in PLACES}
+_STORY_RE = {pid: _rx(w) for pid, w in STORY.items()}
 # 43 BC / 43 B.C. / 43 BCE / AD 8 / A.D. 8 / 8 AD / 17 CE / the year 8
 _YEAR = re.compile(r"(?:\b(?:AD|A\.D\.|CE|C\.E\.)\s*(\d{1,4})\b|\b(\d{1,4})\s*(BCE?|B\.C\.E?\.?|AD|A\.D\.|CE|C\.E\.)(?![A-Za-z]))", re.I)
 
@@ -80,13 +97,22 @@ def find_dates(text: str) -> list[dict]:
     return out
 
 
-def find_places(text: str) -> list[str]:
+def locate(text: str) -> list[tuple[str, str | None]]:
+    """-> [(place id, the story figure that linked it or None)] in the order they first appear in the text."""
     found = []
     for p in PLACES:
-        m = _PLACE_RE[p[0]].search(text)
+        m = _PLACE_RE[p[0]].search(text) if _PLACE_RE[p[0]] else None
+        via = None
+        if not m and _STORY_RE.get(p[0]):
+            m = _STORY_RE[p[0]].search(text)
+            via = m.group(0).title() if m else None
         if m:
-            found.append((m.start(), p[0]))
-    return [pid for _, pid in sorted(found)]
+            found.append((m.start(), p[0], via))
+    return [(pid, via) for _, pid, via in sorted(found)]
+
+
+def find_places(text: str) -> list[str]:
+    return [pid for pid, _ in locate(text)]
 
 
 def _year_label(y: int, approx: bool) -> str:
@@ -96,7 +122,9 @@ def _year_label(y: int, approx: bool) -> str:
 def atlas(text: str) -> dict:
     """-> {"has": bool, "dates": [...], "places": [...], "events": [...all...], "all_places": [...all...], "map": {...}}"""
     dates = find_dates(text)
-    place_ids = find_places(text)
+    located = locate(text)
+    place_ids = [pid for pid, _ in located]
+    via_of = dict(located)
     mentioned_years = {d["year"] for d in dates}
     ev_by_year: dict[int, list] = {}
     for e in EVENTS:
@@ -118,10 +146,10 @@ def atlas(text: str) -> dict:
     lit = set(place_ids)
     places = []
     for p in PLACES:
-        places.append({"id": p[0], "name": p[1], "lat": p[2], "lon": p[3], "caption": p[4], "mentioned": p[0] in lit,
+        places.append({"id": p[0], "name": p[1], "lat": p[2], "lon": p[3], "caption": p[4], "mentioned": p[0] in lit, "via": via_of.get(p[0]),
                        "x": round(_x(p[3]), 1), "y": round(_y(p[2]), 1)})
     mentioned_places = [p for p in places if p["mentioned"]]
-    return {"has": bool(dates or place_ids), "dates": dates, "places": mentioned_places, "events": all_events, "all_places": places,
+    return {"has": bool(dates or place_ids), "has_dates": bool(dates), "dates": dates, "places": mentioned_places, "events": all_events, "all_places": places,
             "map": {"w": MAP_W, "h": MAP_H, "land": [_poly(p) for p in LAND], "labels": _labels(), "rivers": [_line(r) for r in RIVERS],
                     "ridges": [[round(_x(lo), 1), round(_y(la), 1)] for lo, la in RIDGES], "grid": _grid()}}
 

@@ -255,6 +255,41 @@ class Library:
                 break
         return out
 
+    def related(self, hits: list, n: int = 4, exclude: set[str] | None = None, question: str = "") -> list[Hit]:
+        """Other entries about the same things as `hits`: the same title in another source (a myth dictionary AND your own
+        notes), and entries about the names the notes bring up (Priam, Andromache ...).  Used by deep think so a long answer
+        has real material to stand on.  Never repeats an entry already in `hits`; at most two poems; no stat entries."""
+        have = {h.entry.id for h in hits} | set(exclude or ())
+        asked = set(terms(question, query=True))
+        queries: list[tuple[str, float]] = []
+        for h in hits[:2]:
+            if h.entry.title:
+                queries.append((h.entry.title, 1.0))
+        names: Counter = Counter()
+        for h in hits[:3]:
+            for w in re.findall(r"\b[A-Z][a-z]{3,}\b", h.entry.body):
+                if w.lower() not in asked and w not in (h.entry.title or ""):
+                    names[w] += 1
+        queries += [(w, 0.5) for w, _ in names.most_common(6)]
+        scored: dict[str, tuple[float, Hit]] = {}
+        for q, wt in queries:
+            for r in self.search(q, k=6, exclude=have):
+                if r.entry.kind == "stat" or r.coverage < 0.5 or (wt < 1 and not (r.title_hits or r.entry.kind.startswith("poem"))):
+                    continue
+                sc = wt * r.score
+                if r.entry.id not in scored or scored[r.entry.id][0] < sc:
+                    scored[r.entry.id] = (sc, r)
+        out, poems = [], 0
+        for _, r in sorted(scored.values(), key=lambda x: -x[0]):
+            if r.entry.kind.startswith("poem"):
+                if poems >= 2:
+                    continue
+                poems += 1
+            out.append(r)
+            if len(out) >= n:
+                break
+        return out
+
     def retrieve(self, query: str, exclude: set[str] | None = None, veto: bool = True) -> Hit | None:
         """The best hit, only if it is good enough to be worth showing to the model.  Hits from poems, myths and stats
         are vetoed when the question is one the persona already answers well; your own notes are never vetoed."""

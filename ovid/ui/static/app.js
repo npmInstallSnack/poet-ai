@@ -369,7 +369,7 @@ async function genLoop() {
     const r = await api('poll'); const g = r && r.gen;
     if (g && S.chat && g.chat === S.chat.id && g.i === S.pendingIdx) {
       const el = $(`.msg[data-i="${g.i}"] .bubble`);
-      if (el) { if (g.text) { el.classList.remove('error'); streamInto(el, g.text); el.classList.add('cursor'); } if (stuck()) scrollDown(true); }
+      if (el) { if (g.text) { el.classList.remove('error'); if (/```|\*\*|(^|\n)#{1,6} |\n\s*([-*]|\d+[.)]) |\|.*\|/.test(g.text)) richInto(el, g.text); else streamInto(el, g.text); el.classList.add('cursor'); } if (stuck()) scrollDown(true); }
       if (g.thinking && !g.done) {
         const colEl = $(`.msg[data-i="${g.i}"] .bubble-col`); let det = colEl && colEl.querySelector('.think');
         if (colEl && !det) { det = thinkPanel(g.thinking, true); det.open = true; colEl.querySelector('.who').after(det); }

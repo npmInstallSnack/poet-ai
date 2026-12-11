@@ -599,7 +599,7 @@ def test_deep_think_stays_inside_the_notes_and_never_ends_mid_sentence():
             return "Hector was the eldest son of Priam. " * 9 + "He fought at the riv"
     out = DT._write(M(), [], "[Library note]\nHector was Priam's son.\n[/Library note]\n\nWho was Hector?", "", {"deep_tokens": 1000},
                     {}, lambda: False, DT.GROUNDED, "Hector was Priam's son and husband of Andromache.")
-    assert out.endswith("Priam.") and len(seen) == 1                            # one pass: ~60 words is enough when grounded
+    assert out.endswith("Priam.") and len(seen) <= 2                           # ~60 words is enough when grounded (one extra call tried to finish the sentence)
     assert "ONLY source of facts" in seen[0][0] and seen[0][1] < 1000           # shorter budget than the open-ended default
 
 
@@ -620,3 +620,44 @@ def test_look_examples_are_mostly_reads_with_a_minority_of_none():
     out = R.build_rag(base, random.Random(2), holdout=0, lib=lib, n_poem=0, n_ignore=0, n_multi=1, n_gap=1)["look"]
     none = sum(e.turns[0][1] == "Look: none" for e in out)
     assert out and none <= 0.5 * (len(out) - none) + 20
+
+
+def test_a_long_answer_that_runs_out_of_tokens_is_finished_not_chopped():
+    from ovid import deepthink as DT
+    calls = []
+
+    class M:
+        def complete(self, system, turns, s, on_text=None, cancelled=lambda: False, max_new=260, temp=0.2, prefix=""):
+            calls.append(prefix)
+            if not prefix:
+                return "**Family**\n" + "Hector was the eldest son of Priam and Hecabe. " * 20 + "He married Andromache, and their son was Scam"
+            return prefix + "andrius, whom the Greeks threw from the walls."
+    gen = {"text": ""}
+    out = DT._write(M(), [], "Who was Hector?", "", {"deep_tokens": 1000}, gen, lambda: False, "", None)
+    assert out.endswith("threw from the walls.") and "Scamandrius" in out and gen["text"] == out and len(calls) == 2
+
+
+def test_related_entries_bring_other_sources_and_names_from_the_notes():
+    from ovid import library as L
+    es = [L.Entry(id="smith:hector", kind="myth", title="Hector", text="Hector was the eldest son of Priam by Hecabe and the husband of Andromache.", group="Smith"),
+          L.Entry(id="mine:hector", kind="history", title="Hector in my notes", text="Hector is the Trojan hero Achilles kills in the Iliad; Ovid mentions him in Metamorphoses 12.", group="Mine"),
+          L.Entry(id="smith:priam", kind="myth", title="Priam", text="Priam was the last king of Troy and father of fifty sons.", group="Smith"),
+          L.Entry(id="smith:andromache", kind="myth", title="Andromache", text="Andromache was the wife of Hector, daughter of Eetion.", group="Smith"),
+          L.Entry(id="s:len", kind="stat", title="Length of Ibis", text="The Ibis runs to 642 lines of Hector.", group="Stats")] + \
+         [L.Entry(id=f"x{i}", kind="geo", title=f"Place {i}", text=f"Somewhere number {i} far away.", group="G") for i in range(10)]
+    lib = L.Library(es)
+    top = lib.search("Who was Hector?", k=1)
+    rel = lib.related(top, n=4, question="Who was Hector?")
+    ids = [r.entry.id for r in rel]
+    assert top[0].entry.id not in ids and "s:len" not in ids and not any(i.startswith("x") for i in ids)
+    assert {"smith:priam", "smith:andromache"} & set(ids) or "mine:hector" in ids
+
+
+def test_the_map_lights_only_places_the_answer_names_not_every_god_it_mentions():
+    ids = lambda t: {p["id"]: p["via"] for p in atlas.atlas(t)["places"]}
+    assert ids("Some say he was a son of Apollo, born in Asia Minor.") == {}                    # not Delos, not Ephesus
+    assert ids("Hector of the Trojans fell before Troy.") == {"troy": None}
+    assert ids("Daedalus built the maze.") == {"crete": "Daedalus"}                                # a story link, labelled as one
+    assert ids("A Roman poet, a Roman custom.") == {} and "rome" in ids("He lived in Rome.")
+    a = atlas.atlas("Hector fell before Troy.")
+    assert a["has"] and not a["has_dates"] and atlas.atlas("In 43 BC I was born.")["has_dates"]

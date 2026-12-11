@@ -163,6 +163,23 @@ def run(model, history: list, line: str, note: str | None, s: dict, gen: dict, c
     return _write(model, context, question, notes, s, gen, cancelled, rule, note)
 
 
+def _complete_sentence(model, system: str, turns: list, s: dict, stream, cancelled, text: str, tries: int = 3, tokens: int = 320) -> str:
+    """The answer ran out of tokens in the middle of a sentence: let the model carry on from exactly where it stopped
+    (its own words are fed back as the start of its reply), a few times, until it reaches a full stop."""
+    for _ in range(tries):
+        if cancelled() or _ends_cleanly(text):
+            break
+        more = model.complete(system, turns, s, stream, cancelled, tokens, 0.5, text)
+        if not more or len(more.strip()) <= len(text.strip()):
+            break
+        text = more
+    return text
+
+
+def _ends_cleanly(text: str) -> bool:
+    return not text.strip() or bool(re.search(r"[.!?\"”’)\]*_`]$", text.rstrip()))
+
+
 def _done(gen: dict, text: str) -> str:
     text = trim_sentence(text)
     gen["text"] = text
@@ -179,16 +196,16 @@ def _write(model, context: list, question: str, notes: str, s: dict, gen: dict, 
     min_words = MIN_WORDS
     if note:                                           # grounded: never pad past what the notes can support
         tokens = min(tokens, max(260, 7 * words(note) + 160))
-        min_words = 50
+        min_words = 50 if words(note) < 150 else MIN_WORDS
     DEEP = DEEP_SYSTEM + rule
     out = model.complete(DEEP + system_extras(s), context + [(base, None)], s, stream, cancelled, tokens, 0.55)
     if cancelled() or words(out) >= min_words:
-        return _done(gen, out)
+        return _done(gen, _complete_sentence(model, DEEP + system_extras(s), context + [(base, None)], s, stream, cancelled, out))
     # attempt 2: it deflected or stopped early.  Insist, and start the reply for it so it cannot open with a refusal.
     again = base + (f"\n\nYour last attempt was only {words(out)} words, far too short. {'Write at least 350 words, in 3 to 5 bold-headed sections, and answer the question directly: it is something you know well.' if not note else 'Answer the question directly from the library notes only.'}")
     out2 = model.complete(DEEP + system_extras(s), context + [(again, None)], s, stream, cancelled, tokens, 0.65, "**")
     if cancelled() or words(out2) >= min_words:
-        return _done(gen, out2)
+        return _done(gen, _complete_sentence(model, DEEP + system_extras(s), context + [(again, None)], s, stream, cancelled, out2))
     # attempt 3: build the dive one section at a time; each paragraph is short, which every model can do
     heads = headings(notes) or ["The short answer", "The heart of it", "Why it matters"]
     parts: list[str] = []

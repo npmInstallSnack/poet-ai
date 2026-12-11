@@ -345,3 +345,10 @@ Qwen no longer just receives whatever the search found. For each question the ap
 ### Training stops when it is at its best
 
 Qwen training checks validation loss every 50 steps (`--eval-every`) and always keeps the best version, not the last. It now also stops early: after 3 checks in a row with no real improvement (`--patience 3`, `--min-delta 0.005`; `--patience 0` turns it off) it quits and keeps the best one, so a run whose validation loss bottoms out around step 200 does not keep memorising until step 400. The setting is in the Train tab ("Stop early after").
+
+### Long answers, related entries, the map, and Markdown
+
+- **Related entries (deep think):** after Ovid picks his notes, the library also fetches related ones: the same subject from another source (say the Smith myth dictionary *and* your own notes) and entries about the names those notes bring up (Priam, Andromache ...), at most two poems, within a size budget. The answer card lists them as "also shown to Ovid".
+- **No cut-off:** if a long answer runs out of tokens mid-sentence, Ovid is asked to carry on from exactly where he stopped (up to three times) until he reaches a full stop.
+- **Map and timeline:** a pin lights up only when the answer names the place (or its people). Figures tied to one place (Daedalus, Dido, Pyramus ...) light it too, labelled "Linked through the story of ..."; gods who are everywhere (Apollo, Venus, Jupiter) and "Roman" do not light anything. With no dates in the answer, the life timeline is hidden; with no places, the map is.
+- **Markdown:** Qwen may use headings, **bold**, lists, tables, links and fenced code blocks (with a Copy button), shown as it types. Raw HTML is never rendered.

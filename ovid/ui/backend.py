@@ -280,7 +280,21 @@ class Engine:
                                    "also": [{"head": h.entry.head, "kind": h.entry.kind, "source": h.entry.source, "body": h.entry.note()} for h in (hits[1:] if self.stage == "qwen" else [])]}
                 grounded = bool(hit)
                 if self.stage == "qwen" and s.get("deep_think") and hasattr(model, "complete"):
-                    text = deepthink.run(model, history, line, gen["note"]["text"] if hit else None, s, gen, lambda: self._cancel)
+                    note_text = gen["note"]["text"] if hit else None
+                    if hit and lib is not None:                  # a long answer needs material: also fetch related entries (other sources, same names)
+                        from ..library import join_notes
+                        rel = lib.related(hits, n=4, question=line)
+                        keep, used = [], len(note_text)
+                        for r in rel:
+                            n_txt = r.entry.note()
+                            if used + len(n_txt) > 5200:
+                                continue
+                            keep.append(r); used += len(n_txt)
+                        if keep:
+                            note_text = join_notes(hits + keep)
+                            gen["note"]["text"] = note_text
+                            gen["note"]["also"] = gen["note"].get("also", []) + [{"head": r.entry.head, "kind": r.entry.kind, "source": r.entry.source, "body": r.entry.note(), "related": True} for r in keep]
+                    text = deepthink.run(model, history, line, note_text, s, gen, lambda: self._cancel)
                     gen["stopped"] = self._cancel
                     gen["text"] = text
                     ids.extend(model.tok(text, add_special_tokens=False)["input_ids"])

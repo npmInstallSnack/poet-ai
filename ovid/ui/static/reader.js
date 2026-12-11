@@ -29,12 +29,13 @@ function sv(tag, attrs, ...kids) {
 // ======================================================================== rich answers
 const LATIN_ON = () => S.settings.latin_click !== false;
 function inline(text) {                      // **bold**, *italic* / _italic_, `code`
-  const frag = document.createDocumentFragment(), re = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\*[^*\s][^*\n]*?\*|(?<![\w])_[^_\n]+_(?![\w]))/g;
+  const frag = document.createDocumentFragment(), re = /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*\n]+\*\*|`[^`\n]+`|\*[^*\s][^*\n]*?\*|(?<![\w])_[^_\n]+_(?![\w]))/g;
   let last = 0, m;
   while ((m = re.exec(text))) {
     if (m.index > last) frag.append(text.slice(last, m.index));
     const t = m[0];
-    frag.append(t.startsWith('**') ? h('strong', {}, t.slice(2, -2)) : t.startsWith('`') ? h('code', {}, t.slice(1, -1)) : h('em', {}, t.slice(1, -1)));
+    const lk = /^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/.exec(t);
+    if (lk) frag.append(h('a', { href: lk[2], target: '_blank', rel: 'noopener noreferrer' }, lk[1])); else frag.append(t.startsWith('**') ? h('strong', {}, t.slice(2, -2)) : t.startsWith('`') ? h('code', {}, t.slice(1, -1)) : h('em', {}, t.slice(1, -1)));
     last = m.index + t.length;
   }
   if (last < text.length) frag.append(text.slice(last));
@@ -63,13 +64,40 @@ function bilingual(lat, eng, note) {
     ...body.split('\n').filter(l => l.trim()).map(l => h('div', { class: 'bi-l' }, isLat && LATIN_ON() ? latinWords(l) : l)));
   return h('div', { class: 'bilingual' }, col('Latin', lat, true), col('English', eng, false));
 }
+function codeBlock(lang, code) {
+  const pre = h('pre', {}, h('code', { class: lang ? 'lang-' + lang : '' }, code));
+  const btn = h('button', { class: 'code-copy', title: 'Copy the code', 'aria-label': 'Copy the code', onclick: async () => { await copyText(code); btn.textContent = 'Copied'; setTimeout(() => { btn.textContent = 'Copy'; }, 1200); } }, 'Copy');
+  return h('div', { class: 'codeblock' }, h('div', { class: 'code-top' }, h('span', { class: 'code-lang' }, lang || 'code'), btn), pre);
+}
+function tableFrom(lines) {                                      // | a | b |  /  |---|---|  /  rows
+  const cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+  const head = cells(lines[0]), rows = lines.slice(2).map(cells);
+  return h('div', { class: 'tbl-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, head.map(c => h('th', {}, inline(c))))), h('tbody', {}, rows.map(r => h('tr', {}, head.map((_, i) => h('td', {}, inline(r[i] || ''))))))));
+}
 function richInto(el, text, o = {}) {
   el.replaceChildren(); el.classList.add('rich');
   const runs = (o.checks || []).map(c => c.text).filter(Boolean);
-  const blocks = String(text || '').replace(/\r/g, '').split(/\n{2,}/);
+  // fenced code blocks first (they may hold blank lines); an unclosed fence runs to the end
+  const src = String(text || '').replace(/\r/g, ''), fence = /(^|\n)```[ \t]*([\w+#.-]*)[ \t]*\n([\s\S]*?)(?:\n```[ \t]*(?=\n|$)|$)/g;
+  let last = 0, m;
+  while ((m = fence.exec(src))) {
+    richText(el, src.slice(last, m.index + (m[1] ? 0 : 0)), runs);
+    el.append(codeBlock(m[2], m[3].replace(/\n$/, '')));
+    last = m.index + m[0].length;
+  }
+  richText(el, src.slice(last), runs);
+}
+function richText(el, text, runs) {
+  const blocks = String(text || '').split(/\n{2,}/);
   for (const raw of blocks) {
     const block = raw.replace(/^\n+|\n+$/g, ''); if (!block.trim()) continue;
-    const lines = block.split('\n');
+    let lines = block.split('\n');
+    while (lines.length && /^#{1,6}\s+\S/.test(lines[0])) {      // # Heading
+      const hm = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(lines[0]); el.append(h('h' + Math.min(6, hm[1].length + 2), { class: 'md-h' }, inline(hm[2]))); lines = lines.slice(1);
+    }
+    if (!lines.length) continue;
+    if (lines.length === 1 && /^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[0])) { el.append(h('hr', {})); continue; }
+    if (lines.length >= 3 && lines.every(l => l.includes('|')) && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[1])) { el.append(tableFrom(lines)); continue; }
     const iL = lines.findIndex(l => /^\s*latin\s*:?\s*$/i.test(l)), iE = lines.findIndex(l => /^\s*english\s*:?\s*$/i.test(l));
     if (iL >= 0 && iE > iL) {                                  // "Latin: ... English: ..." -> two columns
       if (iL > 0) el.append(h('p', { class: 'cite-line' }, inline(lines.slice(0, iL).join(' '))));
@@ -288,15 +316,18 @@ function atlasCard(a) {
     } else if (pl) {
       const here = evs.filter(e => e.place === pl.id);
       kids.push(h('div', { class: 'ad-top' }, h('span', { class: 'ad-kind place' }, 'Place'), pl.mentioned ? h('span', { class: 'badge accent' }, 'in this answer') : null),
-        h('div', { class: 'ad-title big' }, pl.name), h('p', { class: 'ad-cap' }, pl.caption));
+        h('div', { class: 'ad-title big' }, pl.name), h('p', { class: 'ad-cap' }, pl.caption), ...(pl.via ? [h('p', { class: 'ad-cap' }, h('i', {}, `Linked through the story of ${pl.via}; the answer does not name ${pl.name} itself.`))] : []));
       if (here.length) kids.push(h('div', { class: 'ad-links' }, h('span', { class: 'ad-lab' }, 'Happened here'), ...here.map(e => h('button', { class: 'at-chip date', onclick: () => select({ t: 'e', id: e.id }) }, icon('cal'), `${e.label}: ${e.title}`))));
     }
     detail.replaceChildren(...kids); detail.classList.remove('swap'); void detail.offsetWidth; detail.classList.add('swap');
   }
 
+  const tlHead = h('div', { class: 'at-tl-head' }, h('div', { class: 'at-lab' }, icon('cal'), 'His life and times'), legend);
   const inner = h('div', { class: 'atlas-inner' },
     chips.children.length ? h('div', { class: 'at-sec' }, h('div', { class: 'at-lab' }, 'In this answer'), chips) : null,
-    mapBox, h('div', { class: 'at-tl-head' }, h('div', { class: 'at-lab' }, icon('cal'), 'His life and times'), legend), timeBox, detail);
+    mapBox, tlHead, timeBox, detail);
+  if (!nD) { tlHead.style.display = 'none'; timeBox.style.display = 'none'; }                  // no dates in the answer: do not show Ovid's life story
+  if (!nP && !a.events.some(e => e.mentioned && e.place)) mapBox.style.display = 'none';
   card.append(head, h('div', { class: 'atlas-body' }, inner));
   // start on the first date the answer mentions (else the first place), with the map framed around what it talks about
   const firstE = evs.find(e => e.mentioned), start = firstE ? { t: 'e', id: firstE.id } : a.places.length ? { t: 'p', id: a.places[0].id } : { t: 'e', id: evs[0].id };

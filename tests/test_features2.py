@@ -667,3 +667,26 @@ def test_training_speed_is_read_in_tokens_per_second_not_thousands():
     from ovid.ui import jobs
     m = jobs.STEP.search("step    200/400 | loss 0.912 | lr 1.00e-04 | 9.10s/step | 1.2k tok/s | 30.4 min")
     assert m and float(m.group(6)) * 1000.0 == 1200.0
+
+
+def test_validation_set_samples_every_kind_in_proportion_not_just_the_first_few():
+    from ovid import qwen_data as D
+    import random
+    data = {c: [{"turns": [[f"q{c}{i}", f"a{c}{i}"]], "group": f"{c}{i}"} for i in range(40)]
+            for c in ("persona", "threads", "rag_notes", "memory", "look", "latin_dict")}
+    by = {}
+    _, val, w = D.make_sampler(data, False, 0.2, random.Random(1), 0, 0, None, by)
+    assert set(by) == set(data) and sum(len(v) for v in by.values()) == len(val)
+    pick = D.pick_validation(by, w, total=60)
+    kinds = {c for c, _ in pick}
+    assert kinds == set(data) and all(sum(1 for c, _ in pick if c == k) >= 3 for k in data)
+    assert sum(1 for c, _ in pick if c == "persona") > sum(1 for c, _ in pick if c == "look")    # roughly follows the training mix
+
+
+def test_look_examples_are_not_capped_just_because_their_answers_are_short_labels():
+    from ovid import qwen_data as D
+    import random
+    data = {"persona": [{"turns": [[f"q{i}", f"a{i}"]], "group": f"p{i}"} for i in range(400)],
+            "look": [{"turns": [[f"Question {i}?\n\nLibrary subjects:", ["Look: 1", "Look: none", "Look: 2"][i % 3]]], "group": f"l{i}"} for i in range(400)]}
+    train, _, w = D.make_sampler(data, False, 0.05, random.Random(1), 3200, 4.0)
+    assert len(train["look"]) > 300 and w["look"] >= 0.9 * D.WEIGHTS["look"]

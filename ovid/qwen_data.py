@@ -39,6 +39,7 @@ WEIGHTS = {
     "rag_poem": 0.08, "rag_notes": 0.12, "rag_ignore": 0.05, "rag_multi": 0.06, "rag_gap": 0.04, "memory": 0.05, "look": 0.07,
     "defer": 0.05, "cite": 0.04, "cite_none": 0.03,
 }
+LABEL_CATS = {"look"}          # answers are tiny labels ("Look: 2"), so bucket these by the question instead of by the answer
 DIALOGUE_WEIGHT = 0.04          # used only when the novel dialogue is switched on
 
 CACHE = PROCESSED / "qwen_sft.json"
@@ -261,7 +262,7 @@ def grounding_examples(base: dict, rng: random.Random, n_defer: int = 500, n_cit
 
 
 def make_sampler(data: dict[str, list[dict]], dialogue: bool, val_frac: float, rng: random.Random,
-                 total_draws: int = 0, max_repeats: float = 4.0, weights: dict | None = None):
+                 total_draws: int = 0, max_repeats: float = 4.0, weights: dict | None = None, val_by_cat: dict | None = None):
     """-> (train_pool: [(cat, turns)], val_turns, weights).  Whole groups (an answer and its rephrasings, a whole
     conversation) go to validation together, so the validation number measures generalisation."""
     custom = weights is not None
@@ -279,11 +280,14 @@ def make_sampler(data: dict[str, list[dict]], dialogue: bool, val_frac: float, r
         for e in ex:
             if e["group"] in held or (not groups and rng.random() < val_frac):
                 val.append(e["turns"])
+                if val_by_cat is not None:
+                    val_by_cat.setdefault(cat, []).append(e["turns"])
             else:
                 # Bucket by what is SAID, not by how the question was phrased.  Otherwise an answer with twelve
                 # paraphrased questions is shown twelve times as often as one with a single question, and the model
                 # learns "anything near this topic -> that exact answer".
-                train.setdefault(cat, {}).setdefault(tuple(t[1] for t in e["turns"]), []).append(e["turns"])
+                key = tuple(t[0] for t in e["turns"]) if cat in LABEL_CATS else tuple(t[1] for t in e["turns"])
+                train.setdefault(cat, {}).setdefault(key, []).append(e["turns"])
     train = {c: list(b.values()) for c, b in train.items()}
     weights = {c: w for c, w in weights.items() if train.get(c)}
     if total_draws and max_repeats:
@@ -293,6 +297,18 @@ def make_sampler(data: dict[str, list[dict]], dialogue: bool, val_frac: float, r
         cap = max_repeats / total_draws
         weights = {c: min(w, len(train[c]) * cap) for c, w in weights.items()}
     return train, val, weights
+
+
+def pick_validation(val_by_cat: dict[str, list], weights: dict[str, float], total: int = 140, floor: int = 3) -> list[tuple[str, list]]:
+    """A validation set that looks like the training mix: examples from EVERY category that has some held-out, in proportion to its
+    training weight (at least `floor` each), instead of just the first few categories.  -> [(category, turns)]."""
+    cats = [c for c in val_by_cat if val_by_cat[c]]
+    wsum = sum(weights.get(c, 0.02) for c in cats) or 1.0
+    out = []
+    for c in cats:
+        n = max(floor, round(total * weights.get(c, 0.02) / wsum))
+        out += [(c, t) for t in val_by_cat[c][:n]]
+    return out
 
 
 def draw(train: dict[str, list], weights: dict[str, float], rng: random.Random) -> list:

@@ -114,10 +114,12 @@ def main(argv: list[str] | None = None) -> None:
     if helper:
         from . import helper_train as HT
         data = HT.build_examples(a.seed)
-        train, val_turns, weights = D.make_sampler(data, False, max(a.val_frac, 0.08), rng, 0, 0, HT.WEIGHTS)
+        val_by_cat: dict = {}
+        train, val_turns, weights = D.make_sampler(data, False, max(a.val_frac, 0.08), rng, 0, 0, HT.WEIGHTS, val_by_cat)
     else:
         data = D.build_examples(a.seed, library=not a.no_library, library_holdout=a.library_holdout, rebuild=a.rebuild_data)
-        train, val_turns, weights = D.make_sampler(data, a.dialogue, a.val_frac, rng, a.steps * a.batch_size * a.grad_accum, a.max_repeats)
+        val_by_cat = {}
+        train, val_turns, weights = D.make_sampler(data, a.dialogue, a.val_frac, rng, a.steps * a.batch_size * a.grad_accum, a.max_repeats, None, val_by_cat)
     tok = AutoTokenizer.from_pretrained(a.base)
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
@@ -126,7 +128,7 @@ def main(argv: list[str] | None = None) -> None:
     def make(turns):
         return D.encode(tok, turns, a.max_len)
 
-    val = [x for x in (make(t) for t in val_turns[:400]) if x][:80]
+    val = [(c, r) for c, r in ((c, make(t)) for c, t in D.pick_validation(val_by_cat, weights)) if r]          # (category, encoded row)
     if not val:
         raise SystemExit("no validation examples fit; raise --max-len")
 
@@ -172,16 +174,25 @@ def main(argv: list[str] | None = None) -> None:
         ids, att, lab = batch_of(rows)
         return answer_loss(model, ids, att, lab)
 
+    by_cat_last: dict = {}
+
     def evaluate() -> float:
+        """Token-weighted validation loss over the mixed set; also remembers the loss of each category (by_cat_last)."""
         model.eval()
-        tot, n = 0.0, 0
+        sums: dict[str, list] = {}
         with torch.no_grad():
-            for i in range(0, len(val), 4):
-                s, k = loss_sum(val[i:i + 4])
-                tot += float(s)
-                n += k
+            cats = list(dict.fromkeys(c for c, _ in val))
+            for c in cats:
+                rows = [r for cc, r in val if cc == c]
+                for i in range(0, len(rows), 4):
+                    s, k = loss_sum(rows[i:i + 4])
+                    acc = sums.setdefault(c, [0.0, 0])
+                    acc[0] += float(s)
+                    acc[1] += k
         model.train()
-        return tot / max(n, 1)
+        by_cat_last.clear()
+        by_cat_last.update({c: a_[0] / max(a_[1], 1) for c, a_ in sums.items()})
+        return sum(a_[0] for a_ in sums.values()) / max(sum(a_[1] for a_ in sums.values()), 1)
 
     def save(path: Path, step: int, val_loss: float) -> None:
         if path.exists():
@@ -202,11 +213,11 @@ def main(argv: list[str] | None = None) -> None:
             return a.lr * step / w
         return a.lr * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * (step - w) / max(1, steps - w))))
 
-    stale, best_step, early = 0, 0, False
+    stale, best_step, early, peak_gb = 0, 0, False, 0.0
     best, t0, tlast, run_loss, run_n, tok_count, win = float("inf"), time.time(), time.time(), 0.0, 0, 0, 0
     model.train()
     v0 = evaluate()
-    print(f"  >> val mix {v0:.3f}   [before training]", flush=True)
+    print(f"  >> val mix {v0:.3f}   [before training]   ({len(val)} held-out examples from {len(by_cat_last)} kinds)", flush=True)
     step = 0
     while step < steps and not stop["now"]:
         step += 1
@@ -221,6 +232,7 @@ def main(argv: list[str] | None = None) -> None:
         rows.sort(key=lambda r: len(r[0]))                      # similar lengths together: less padding (the sum over the step is the same)
         for i in range(0, len(rows), B):
             s, _ = loss_sum(rows[i:i + B])
+            peak_gb = max(peak_gb, float(gb_in_use(device) or 0))          # right after the forward pass: activations are alive, so this is close to the peak
             (s / n_target).backward()                           # one average over every answer token in the step
             run_loss += float(s.detach())
         run_n += n_target
@@ -235,15 +247,16 @@ def main(argv: list[str] | None = None) -> None:
             dt = (time.time() - tlast) / max(win, 1)
             print(f"step {step:6d}/{steps} | loss {run_loss / max(run_n, 1):.3f} | lr {lr_at(step):.2e} | "
                   f"{dt:.2f}s/step | {tok_count / max(win, 1) / max(dt, 1e-6) / 1e3:.1f}k tok/s"
-                  + (f" | mem {mem} GB" if (mem := gb_in_use(device)) else "") + f" | {(time.time() - t0) / 60:.1f} min",
+                  + (f" | mem {peak_gb:.1f} GB" if peak_gb else "") + f" | {(time.time() - t0) / 60:.1f} min",
                   flush=True)
-            run_loss, run_n, tlast, tok_count, win = 0.0, 0, time.time(), 0, 0
+            run_loss, run_n, tlast, tok_count, win, peak_gb = 0.0, 0, time.time(), 0, 0, 0.0
         if a.max_minutes and (time.time() - t0) / 60 >= a.max_minutes:
             print(f"    time budget reached at step {step}", flush=True)
             stop["now"] = True
         if step % a.eval_every == 0 or step == steps or stop["now"]:
             v = evaluate()
             print(f"  >> val mix {v:.3f}", flush=True)
+            print("     by kind: " + ", ".join(f"{c} {x:.2f}" for c, x in sorted(by_cat_last.items(), key=lambda kv: -kv[1])), flush=True)
             if v < best - a.min_delta:
                 stale = 0
             else:

@@ -356,3 +356,7 @@ Qwen training checks validation loss every 50 steps (`--eval-every`) and always 
 ### Training memory (why a Mac can swap, and what the trainer does about it)
 
 Qwen training used to score every token of every example against all ~152,000 words and then keep only the answer tokens, which wasted gigabytes (a 1.5B run on a 48 GB Mac reached 43 GB and swapped). It now runs the transformer and applies the output layer to just the answer positions (the loss is identical, tested against the old way), sorts each step's examples by length so there is less padding, and hands the Apple GPU's cached memory back every few steps. The log line shows `mem N GB` (what the GPU is holding) so you can see it. If it still swaps, lower the micro-batch size, tick gradient checkpointing, or lower the max length in the Train tab, and quit browsers and game launchers while training.
+
+### What "validation" measures now
+
+Validation used to be the first 80 held-out examples, which were all hand-written persona and thread answers, so it said nothing about the library, memory or look-first skills and early stopping was tuned to the wrong thing. It is now about 140 held-out examples drawn from every kind in proportion to the training mix, and each check prints a `by kind:` line (worst first) so you can see which skill is lagging. Numbers are not comparable with runs from before this change. The `mem` figure in the log is now sampled right after the forward pass (close to the peak); Activity Monitor's swap is still the real test.

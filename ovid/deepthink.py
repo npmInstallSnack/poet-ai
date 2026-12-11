@@ -51,7 +51,10 @@ GROUNDED = (
     " LIBRARY RULE: when [Library note(s)] are given they are the ONLY source of facts about the subject. Name nothing, date nothing and "
     "describe nothing that they do not say: no extra people, places, battles, relatives, dates or causes, however plausible. Anything "
     "else you might know goes under 'unsure' and is NOT stated as fact. If the notes are short, the answer is short (this overrides any length target). If they only "
-    "partly answer the question, say what they cover and plainly say your notes stop there."
+    "partly answer the question, say what they cover and plainly say your notes stop there. Each note says what it is. A passage from a "
+    "poem that tells a story is spoken by a character in that story: never present it as something Ovid, his father or any real person "
+    "said or wrote about his own life, and never use it as evidence about him. Put words in quotation marks only when they are copied "
+    "exactly from a note."
 )
 
 
@@ -70,7 +73,7 @@ _JUNK = re.compile(r"\b(?:i do not follow|say it again|i don'?t understand|press
 def verdict(text: str) -> tuple[str, str | None]:
     """(notes without the tag, 'more' | 'ready' | None).  The last tag in the text wins."""
     tags = TAG.findall(text)
-    clean = TAG.sub("", text).strip()
+    clean = re.sub(r"^\s*\[/?Library notes?\]\s*$", "", TAG.sub("", text), flags=re.M).strip()
     return clean, (tags[-1].lower() if tags else None)
 
 
@@ -160,7 +163,24 @@ def run(model, history: list, line: str, note: str | None, s: dict, gen: dict, c
     gen["thinking"]["secs"] = round(time.time() - t0, 1)
     if cancelled():
         return ""
-    return _write(model, context, question, notes, s, gen, cancelled, rule, note)
+    text = _write(model, context, question, notes, s, gen, cancelled, rule, note)
+    return _audit(gen, text, note, line, history)
+
+
+def _audit(gen: dict, text: str, note: str | None, line: str, history) -> str:
+    """Take out any quotation that is not really in the notes, or that credits a story to Ovid's own life (see quotes.py)."""
+    if not note or not text:
+        return text
+    try:
+        from . import quotes
+        found = quotes.audit(text, note, line, history)
+        if found:
+            text = quotes.scrub(text, found)
+            gen["removed"] = quotes.describe(found)
+            gen["text"] = text
+    except Exception:                                  # a safety net must never break the answer
+        pass
+    return text
 
 
 def _complete_sentence(model, system: str, turns: list, s: dict, stream, cancelled, text: str, tries: int = 3, tokens: int = 320) -> str:

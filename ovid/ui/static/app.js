@@ -271,6 +271,7 @@ function renderMessage(m, i, last) {
   if (m.images && m.images.length) col.append(imageGrid(m));
   if (m.checks && m.checks.length) col.append(checkChips(m.checks));
   if (m.look && m.look.subjects && m.look.subjects.length) col.append(lookLine(m.look));
+  if (m.removed && m.removed.length) col.append(removedChip(m.removed));
   if (m.facts && m.facts.length) col.append(factChip(m.facts));
   if (!pending && m.text && !m.error && S.settings.atlas !== false) { const slot = h('div', { class: 'atlas-slot' }); col.append(slot); fillAtlas(slot, m.text); }
   if (!pending) {
@@ -311,6 +312,10 @@ function lookLine(lk) {
 function factChip(facts) {
   return h('div', { class: 'qchips' }, h('div', { class: 'qchip partial', title: 'Ovid was told to use only his library notes. These specifics are not in them, in the question, or in the conversation, so they may be invented.' },
     icon('info'), h('b', {}, 'Not in my notes: check these'), h('span', { class: 'q' }, facts.join(', '))));
+}
+function removedChip(list) {
+  return h('div', { class: 'qchips' }, h('div', { class: 'qchip partial', title: 'Every quotation is checked against the library notes after the answer is written. These were left out because they were not in the notes, or came from a story but were credited to a real person.' },
+    icon('info'), h('b', {}, 'Left out after checking'), h('span', { class: 'q' }, list.join(', '))));
 }
 function checkChips(checks) {
   const box = h('div', { class: 'qchips' });

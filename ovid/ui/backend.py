@@ -220,6 +220,9 @@ class Engine:
             from .. import grounding
             note = (gen.get("note") or {}).get("text")
             gen["facts"] = grounding.unsupported(gen["text"], note, gen.get("_q", ""), gen.get("_history", ())) if note and not gen["error"] else []
+            if note and not gen["error"]:                          # quotations that are not in the notes, or are credited to the wrong person
+                from .. import quotes
+                gen["facts"] += quotes.describe(quotes.audit(gen["text"], note, gen.get("_q", ""), gen.get("_history", ())))
         except Exception:
             gen["facts"] = []
 
@@ -294,7 +297,8 @@ class Engine:
                             note_text = join_notes(hits + keep)
                             gen["note"]["text"] = note_text
                             gen["note"]["also"] = gen["note"].get("also", []) + [{"head": r.entry.head, "kind": r.entry.kind, "source": r.entry.source, "body": r.entry.note(), "related": True} for r in keep]
-                    text = deepthink.run(model, history, line, note_text, s, gen, lambda: self._cancel)
+                    deep_note = join_notes(hits + (keep if hit and lib is not None else []), labeled=True) if hit else None
+                    text = deepthink.run(model, history, line, deep_note, s, gen, lambda: self._cancel)
                     gen["stopped"] = self._cancel
                     gen["text"] = text
                     ids.extend(model.tok(text, add_special_tokens=False)["input_ids"])
@@ -546,6 +550,7 @@ class Api:
         m["stats"] = g["stats"]
         m["checks"] = g.get("checks") or []
         m["facts"] = g.get("facts") or []
+        m["removed"] = g.get("removed") or []
         m["look"] = g.get("look")
         if g.get("thinking"):
             m["thinking"] = {"rounds": g["thinking"]["rounds"], "max": g["thinking"]["max"], "via": g["thinking"].get("via", ""), "secs": g["thinking"].get("secs", 0)}

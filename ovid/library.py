@@ -47,6 +47,26 @@ def pretty_name(stem: str) -> str:
     return re.sub(r"[_\-]+", " ", stem).strip().title() or "Notes"
 
 
+AUTOBIOGRAPHY = re.compile(r"^\s*(?:tristia|epistulae ex ponto|ex ponto)\b", re.I)     # the poems where Ovid speaks about himself
+_LIFE = re.compile(r"\b(?:father|fathers|mother|brother|wife|wives|daughter|family|parents?|childhood|boyhood|youth|born|birth|"
+                   r"school|schooling|education|career|marriage|married|divorce|exile|exiled|banish\w*|relegat\w*|friends?|"
+                   r"patron|health|death|died|life|lifetime|disapprov\w*|regrets?|memoir|personal|upbringing|early years)\b", re.I)
+_YOU = re.compile(r"\b(?:you|your|yours|yourself|ovid's|my)\b", re.I)
+_STORY_WORK = re.compile(r"\b(?:metamorphoses|amores|ars amatoria|art of love|fasti|heroides|remedia|medicamina|daphne|narcissus|"
+                         r"pyramus|orpheus|echo|arachne)\b", re.I)
+
+
+def personal(query: str) -> bool:
+    """Is this a question about Ovid's own life (his father, his exile ...) rather than about a story or a subject?  Then a
+    passage from a story poem is not evidence: Daphne's father is not Ovid's father."""
+    return bool(_YOU.search(query) and _LIFE.search(query) and not _STORY_WORK.search(query))
+
+
+def story_poem(e: "Entry") -> bool:
+    """A passage from a poem whose speakers are characters (Metamorphoses, Amores, Ars Amatoria ...), not Ovid about himself."""
+    return e.kind.startswith("poem") and not AUTOBIOGRAPHY.match(e.cite or e.title or "")
+
+
 @dataclass
 class Entry:
     id: str
@@ -79,6 +99,23 @@ class Entry:
     def note(self) -> str:
         """Exactly the text that goes in front of the question (and into training, so the format must not drift)."""
         return f"{self.head}\n{self.body}"
+
+    def provenance(self) -> str:
+        """One line saying what kind of thing this note is and who is speaking in it (used by deep think, which reads the
+        notes with the plain base model, so the extra line costs nothing and needs no retraining)."""
+        if self.kind.startswith("poem"):
+            if AUTOBIOGRAPHY.match(self.cite or self.title or ""):
+                return "A poem in which Ovid speaks about his own life; the 'I' is Ovid."
+            return ("A passage from a poem that tells a story. Everything said in it is said by a character in that story, "
+                    "never by Ovid or his real family, and it is not evidence about Ovid's own life.")
+        if self.kind == "myth":
+            return "A reference-dictionary entry about a figure of myth."
+        if self.kind == "stat":
+            return "A count taken from the texts."
+        return "A note written by the person who keeps this library."
+
+    def labeled(self) -> str:
+        return f"{self.head}\n[What this is: {self.provenance()}]\n{self.body}"
 
 
 # ------------------------------------------------------------------------------------------
@@ -200,8 +237,11 @@ class Library:
         total = sum(self.idf(t) for t in qt) or 1.0
         ranked = sorted(scores, key=scores.get, reverse=True)
         out = []
+        about_him = personal(query)
         for i in ranked:
             if exclude and self.entries[i].id in exclude:
+                continue
+            if about_him and story_poem(self.entries[i]):          # "your father" must not find Daphne's father
                 continue
             m = sorted(matched[i], key=lambda t: -self.idf(t))
             th = sum(1 for t in m if i in self.post["title"].get(t, {}))
@@ -260,6 +300,7 @@ class Library:
         notes), and entries about the names the notes bring up (Priam, Andromache ...).  Used by deep think so a long answer
         has real material to stand on.  Never repeats an entry already in `hits`; at most two poems; no stat entries."""
         have = {h.entry.id for h in hits} | set(exclude or ())
+        about_him = personal(question)
         asked = set(terms(question, query=True))
         queries: list[tuple[str, float]] = []
         for h in hits[:2]:
@@ -274,7 +315,7 @@ class Library:
         scored: dict[str, tuple[float, Hit]] = {}
         for q, wt in queries:
             for r in self.search(q, k=6, exclude=have):
-                if r.entry.kind == "stat" or r.coverage < 0.5 or (wt < 1 and not (r.title_hits or r.entry.kind.startswith("poem"))):
+                if r.entry.kind == "stat" or (about_him and story_poem(r.entry)) or r.coverage < 0.5 or (wt < 1 and not (r.title_hits or r.entry.kind.startswith("poem"))):
                     continue
                 sc = wt * r.score
                 if r.entry.id not in scored or scored[r.entry.id][0] < sc:
@@ -305,9 +346,14 @@ class Library:
 NOTE_SEP = "\n\n---\n\n"
 
 
-def join_notes(hits) -> str | None:
-    """The text that goes in front of the question: one note, or several separated by a rule (see qwen_data.user_content)."""
-    notes = [h.entry.note() if hasattr(h, "entry") else str(h) for h in hits]
+def join_notes(hits, labeled: bool = False) -> str | None:
+    """The text that goes in front of the question: one note, or several separated by a rule (see qwen_data.user_content).
+    `labeled` adds a line saying what each note is and who speaks in it; only for readers that were not trained on the
+    plain format (deep think uses the base model)."""
+    def one(h):
+        e = h.entry if hasattr(h, "entry") else (h if isinstance(h, Entry) else None)
+        return (e.labeled() if labeled else e.note()) if e else str(h)
+    notes = [one(h) for h in hits]
     return NOTE_SEP.join(notes) if notes else None
 
 

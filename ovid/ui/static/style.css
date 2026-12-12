@@ -581,3 +581,6 @@ html { transition: none; }
 .code-copy { font: 600 11px var(--sans, inherit); color: var(--text-2); background: transparent; border: 0; padding: 3px 8px; border-radius: 6px; cursor: pointer; } .code-copy:hover { background: var(--surface); color: var(--text); }
 .rich .codeblock pre { margin: 0; padding: 10px 14px; overflow-x: auto; font: 12.5px/1.6 var(--mono); white-space: pre; } .rich .codeblock code { background: none; padding: 0; font: inherit; }
 .tbl-wrap { overflow-x: auto; } .rich table { border-collapse: collapse; font-size: .92em; } .rich th, .rich td { border: 1px solid var(--border); padding: 5px 10px; text-align: left; } .rich th { background: var(--surface-2); font-weight: 650; }
+
+.tr-read { display: flex; gap: 6px; align-items: center; margin-top: 6px; font-size: .82em; color: var(--muted, #8a8278); }
+.tr-read svg { width: 14px; height: 14px; flex: none; }

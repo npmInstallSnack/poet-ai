@@ -223,6 +223,9 @@ class Engine:
             if note and not gen["error"]:                          # quotations that are not in the notes, or are credited to the wrong person
                 from .. import quotes
                 gen["facts"] += quotes.describe(quotes.audit(gen["text"], note, gen.get("_q", ""), gen.get("_history", ())))
+            if not gen["error"] and not gen.get("removed"):        # "Orpheus in Metamorphoses 15": a book that does not fit the story
+                from .. import refcheck
+                gen["facts"] += refcheck.describe(refcheck.audit(gen["text"]))
         except Exception:
             gen["facts"] = []
 
@@ -282,6 +285,14 @@ class Engine:
                                    "text": join_notes(hits) if self.stage == "qwen" else hit.entry.note(),
                                    "also": [{"head": h.entry.head, "kind": h.entry.kind, "source": h.entry.source, "body": h.entry.note()} for h in (hits[1:] if self.stage == "qwen" else [])]}
                 grounded = bool(hit)
+                proof = None
+                if self.stage == "qwen" and s.get("proofread", True):          # fixes misspellings in the words as they stream in
+                    try:
+                        from .. import profreader
+                        proof = profreader.for_library(lib, line, gen["note"]["text"] if hit else "", *[f"{q} {a}" for q, a, *_ in history[-6:]])
+                        gen["_proof"] = proof
+                    except Exception:
+                        proof = None
                 if self.stage == "qwen" and s.get("deep_think") and hasattr(model, "complete"):
                     note_text = gen["note"]["text"] if hit else None
                     if hit and lib is not None:                  # a long answer needs material: also fetch related entries (other sources, same names)
@@ -298,7 +309,19 @@ class Engine:
                             gen["note"]["text"] = note_text
                             gen["note"]["also"] = gen["note"].get("also", []) + [{"head": r.entry.head, "kind": r.entry.kind, "source": r.entry.source, "body": r.entry.note(), "related": True} for r in keep]
                     deep_note = join_notes(hits + (keep if hit and lib is not None else []), labeled=True) if hit else None
-                    text = deepthink.run(model, history, line, deep_note, s, gen, lambda: self._cancel)
+                    seen = {h.entry.id for h in hits + (keep if hit and lib is not None else [])}
+                    text = deepthink.run(model, history, line, deep_note, s, gen, lambda: self._cancel, lib=lib, seen=seen)
+                    read = gen.pop("_read", None) or []                 # entries it looked up itself while thinking
+                    if read:
+                        extra = [{"head": h.entry.head, "kind": h.entry.kind, "source": h.entry.source, "body": h.entry.note(), "related": True, "read": True} for h in read]
+                        if gen["note"]:
+                            gen["note"]["also"] = gen["note"].get("also", []) + extra
+                        else:
+                            f = read[0]
+                            gen["note"] = {"head": f.entry.head, "kind": f.entry.kind, "source": f.entry.source, "score": round(f.score, 1),
+                                           "coverage": round(f.coverage, 2), "matched": f.matched, "body": f.entry.note(), "text": "", "also": extra[1:]}
+                    if gen.get("_deep_note") and gen["note"]:
+                        gen["note"]["text"] = gen["_deep_note"]
                     gen["stopped"] = self._cancel
                     gen["text"] = text
                     ids.extend(model.tok(text, add_special_tokens=False)["input_ids"])
@@ -306,10 +329,11 @@ class Engine:
                     raise _Done()
                 if self.stage == "qwen":
                     def on_text(t: str) -> None:
-                        gen["text"] = t
+                        gen["text"] = proof.fix(t, final=False) if proof else t
                     text = model.generate(history, line, gen["note"]["text"] if hit else None, s, on_text, lambda: self._cancel)
                     gen["stopped"] = self._cancel
-                    gen["text"] = text
+                    gen["text"] = proof.fix(text, final=True) if proof else text
+                    gen["proofread"] = proof.changes() if proof else []
                     ids.extend(model.tok(text, add_special_tokens=False)["input_ids"])
                     self._check(gen)
                     raise _Done()
@@ -551,6 +575,7 @@ class Api:
         m["checks"] = g.get("checks") or []
         m["facts"] = g.get("facts") or []
         m["removed"] = g.get("removed") or []
+        m["proofread"] = g.get("proofread") or []
         m["look"] = g.get("look")
         if g.get("thinking"):
             m["thinking"] = {"rounds": g["thinking"]["rounds"], "max": g["thinking"]["max"], "via": g["thinking"].get("via", ""), "secs": g["thinking"].get("secs", 0)}

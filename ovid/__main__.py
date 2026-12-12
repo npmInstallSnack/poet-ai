@@ -10,6 +10,7 @@ USAGE = """Ovid-GPT: a tiny GPT trained from scratch on Ovid.
   python -m ovid library build|search|stats|eval   the library Ovid looks things up in (poems, notes, stats)
   python -m ovid qwen download|train|chat|fuse   a pretrained Qwen fine-tuned into Ovid with LoRA (pip install transformers peft)
   python -m ovid helper data|train        a short training run (minutes) for the in-app help bot
+  python -m ovid profreader "text"        fix spelling as text streams in (or pipe text into it); no model needed
   python -m ovid ui                       the app: chat window, model picker, training dashboard, library (or: python ovid_app.py)
   python -m ovid chat                     talk to it in the terminal
   python -m ovid sample --prompt "<|latin|>Amores 1.1\\n"   raw text from the pretrained model
@@ -39,6 +40,9 @@ def main() -> None:
         m(rest)
     elif cmd == "helper":
         from .helper_train import main as m
+        m(rest)
+    elif cmd == "profreader":
+        from .profreader import main as m
         m(rest)
     elif cmd == "ui":
         from .ui import main as m

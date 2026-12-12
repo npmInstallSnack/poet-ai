@@ -221,7 +221,8 @@ function paintThink(det, t, live) {
   if (det._sig === sig) return; det._sig = sig;
   body.replaceChildren(...rounds.map((r, k) => h('div', { class: 'think-round' },
     h('div', { class: 'tr-h' }, h('b', {}, `Round ${k + 1}`), r.verdict ? h('span', { class: 'tr-v ' + r.verdict }, r.verdict === 'ready' ? 'Outline ready' : r.verdict === 'skipped' ? 'Unclear, skipped' : 'Digging deeper') : h('span', { class: 'tr-v' }, 'thinking…')),
-    h('div', { class: 'tr-t' }, r.text || '…'))));
+    h('div', { class: 'tr-t' }, r.text || '…'),
+    ...((r.reads || []).map(x => h('div', { class: 'tr-read' }, icon('book'), h('span', {}, x.found && x.found.length ? `Looked up \u201c${x.query}\u201d and read ${x.found.join(', ')}` : `Looked up \u201c${x.query}\u201d: nothing in the library`, x.fixed && x.fixed.length ? ` (fixed ${x.fixed.join(', ')})` : '')))))));
   if (active || atEnd) body.scrollTop = body.scrollHeight; else body.scrollTop = keep;
 }
 function streamInto(el, text) {                       // append new words with a soft fade instead of replacing everything
@@ -272,6 +273,7 @@ function renderMessage(m, i, last) {
   if (m.checks && m.checks.length) col.append(checkChips(m.checks));
   if (m.look && m.look.subjects && m.look.subjects.length) col.append(lookLine(m.look));
   if (m.removed && m.removed.length) col.append(removedChip(m.removed));
+  if (m.proofread && m.proofread.length) col.append(h('div', { class: 'qchips' }, h('div', { class: 'qchip verified', title: 'The profreader fixed these spellings while the answer was written.' }, icon('check'), h('b', {}, `Fixed ${m.proofread.length} spelling${m.proofread.length > 1 ? 's' : ''}`), h('span', { class: 'q' }, m.proofread.slice(0, 6).join(', ')))));
   if (m.facts && m.facts.length) col.append(factChip(m.facts));
   if (!pending && m.text && !m.error && S.settings.atlas !== false) { const slot = h('div', { class: 'atlas-slot' }); col.append(slot); fillAtlas(slot, m.text); }
   if (!pending) {

@@ -211,7 +211,9 @@ class _FakeQwen:
         self.calls.append({"system": system, "user": turns[-1][0], "max_new": max_new, "temp": temp, "prefix": prefix})
         if "private thinking mind" in system:
             v = self.verdicts.pop(0)
-            text = v if len(v.split()) > 3 and not v.startswith("[") else f"- note {len(self.calls)}: Augustus, Tomis and the poem's theme of change run through this.\n- more detail about the {len(self.calls)} point\n- outline: origins, change, power, legacy\n{v}"
+            tag = chr(97 + len(self.calls) % 26) * 3                              # every round adds different words, as real thinking does
+            fresh = " ".join(p + tag for p in ("amber", "basalt", "cobalt", "dahlia", "ember", "flint", "garnet", "heather", "indigo", "jasper", "kelp", "lilac"))
+            text = v if len(v.split()) > 3 and not v.startswith("[") else f"- note {len(self.calls)}: Augustus, Tomis and the poem's theme of change run through this.\n- more detail about the {len(self.calls)} point: {fresh}\n- outline: origins, change, power, legacy\n{v}"
         elif self.answers:
             text = self.answers.pop(0)
         elif "Write ONE section" in turns[-1][0]:

@@ -50,6 +50,8 @@ CATALOG: list[dict] = [
      "desc": "Let Ovid look things up in the poems, myths and your notes."},
     {"id": "library_look", "key": "library_look", "type": "toggle", "label": "Look through the library first", "icon": "book", "tab": "chat", "row": "Look first",
      "desc": "Qwen sees a list of library subjects that might fit the question and chooses what to read before answering (turn off and the app just hands it the best notes)."},
+    {"id": "proofread", "key": "proofread", "type": "toggle", "label": "Fix spelling as it writes", "icon": "check", "tab": "chat", "row": "Fix spelling",
+     "desc": "The profreader corrects misspelled words in Qwen's answer as they appear. It leaves names, Latin, quotations and code alone."},
     {"id": "library_k", "key": "library_k", "type": "slider", "label": "Notes per answer", "icon": "book", "tab": "chat", "row": "Notes per answer", "min": 1, "max": 5, "step": 1, "fmt": "int",
      "desc": "How many library notes a Qwen model is shown with each question (the best one first)."},
     {"id": "deep_think", "key": "deep_think", "type": "toggle", "label": "Deep think", "icon": "brain", "tab": "chat", "row": "Deep think",

@@ -67,6 +67,105 @@ def story_poem(e: "Entry") -> bool:
     return e.kind.startswith("poem") and not AUTOBIOGRAPHY.match(e.cite or e.title or "")
 
 
+# Ways people name the works, appended (never replacing) to a question so the real title is searched too.
+WORK_ALIASES = [
+    (r"\btrist(?:ia|ea|ya|a|ica)\b|\bsorrows\b|\bsad things\b|\bsong of sorrow\b", "Tristia"),
+    (r"\bex\s+ponto\b|\bletters? from (?:the )?(?:black sea|pontus|tomis)\b|\bepistles? from (?:the )?pontus\b|\bpontic\b|\bepistulae\b", "Epistulae ex Ponto"),
+    (r"\bmetamorph\w*|\bthe transformations\b|\bthe changes\b", "Metamorphoses"),
+    (r"\bars\s+amat\w*|\bart of love\b|\bart of loving\b|\blove(?:r'?s)? handbook\b", "Ars Amatoria"),
+    (r"\bamores\b|\bthe loves\b|\bcorinna\b", "Amores"),
+    (r"\bheroides\b|\bheroines\b|\bheroic epistles\b|\blove letters of\b", "Heroides"),
+    (r"\bfasti\b|\broman (?:calendar|festivals)\b|\bfestival calendar\b", "Fasti"),
+    (r"\bremedia\b|\bremedies for love\b|\bcure for love\b|\bcures? for love\b", "Remedia Amoris"),
+    (r"\bmedicamina\b|\bcosmetics\b|\bface cream\b", "Medicamina Faciei Femineae"),
+    (r"\bibis\b", "Ibis"),
+]
+_WORK_NAMES = "Metamorphoses|Amores|Heroides|Fasti|Tristia|Epistulae ex Ponto|Ex Ponto|Ars Amatoria|Remedia Amoris|Ibis|Medicamina Faciei Femineae"
+_CITE = re.compile(rf"\b({_WORK_NAMES})\s*(?:,|book|bk\.?|liber|\b)?\s*(\d+)(?:\s*[.:,]\s*(\d+))?", re.I)
+_CITE_BOOK_OF = re.compile(rf"\bbook\s+(\d+)\s+of\s+(?:the\s+)?({_WORK_NAMES})\b", re.I)
+
+
+def add_work_names(query: str) -> str:
+    """'what does Trista say about Tomis' -> '... Tristia': the real title is searched as well as what was typed."""
+    extra = []
+    for pat, name in WORK_ALIASES:
+        if re.search(pat, query, re.I) and name.lower() not in query.lower():
+            extra.append(name)
+    return f"{query} {' '.join(extra)}" if extra else query
+
+
+_EN = []
+
+
+def english():
+    """pyspellchecker's English dictionary, or None when it is not installed (loaded once)."""
+    if not _EN:
+        try:
+            from spellchecker import SpellChecker
+            _EN.append(SpellChecker())
+        except Exception:
+            _EN.append(None)
+    return _EN[0]
+
+
+# Where Ovid talks about his own life, by topic.  Used only for questions about his life: these are POINTERS to passages that are
+# already in the library (found by title, like a citation), not library content; a library without them just ignores the hint.
+LIFE_SEEDS = [
+    (r"\b(?:father|mother|brother|family|parents?|childhood|boyhood|youth|born|birth|sulmo|school\w*|education|career|upbringing|"
+     r"marriages?|married|wives|divorce\w*|biograph\w*|autobiograph\w*|life story|your life|yourself|disapprov\w*|rhetoric|public life|"
+     r"poetry|poems?|verse|homer)\b", ["Tristia 4.10"]),
+    (r"\b(?:exile\w*|banish\w*|relegat\w*|augustus|emperor|crime|mistake|error|carmen|punish\w*|why were you|leav\w+ rome|last night|farewell|departure)\b",
+     ["Tristia 2", "Tristia 1.3"]),
+    (r"\b(?:tomis|black sea|cold|winter|barbarian\w*|getae|scythian\w*|danube|pontus|lonel\w+|homesick\w*|longing|friends?|letters?)\b",
+     ["Tristia 3.10", "Tristia 5.7", "Tristia 5.10"]),
+    (r"\b(?:wife|husband|marriage|death|die|died|epitaph|tomb|grave)\b", ["Tristia 3.3", "Tristia 1.6", "Tristia 4.3"]),
+]
+
+
+_KINREL = re.compile(r"^(?:father|mother|brother|sister|wife|husband|son|daughter|parent|famil|marri|wive|spous)")
+
+
+def life_seeds(query: str) -> list[str]:
+    out: list[str] = []
+    for pat, cites in LIFE_SEEDS:
+        if re.search(pat, query, re.I):
+            out += [c for c in cites if c not in out]
+    return out
+
+
+def alias_words(query: str) -> set[str]:
+    """The words of a question that a work-name alias already explains ('Trista' -> Tristia): no need to guess them again."""
+    out = set()
+    for pat, _ in WORK_ALIASES:
+        out |= {m.group().lower() for m in re.finditer(pat, query, re.I)}
+    return {w for x in out for w in re.findall(r"[a-z]+", x)}
+
+
+def citations(query: str) -> list[tuple[str, str, str]]:
+    """[(work, book, poem)] named in a question: 'Tristia 4.10', 'Metamorphoses 15', 'book 8 of the Metamorphoses'."""
+    q = add_work_names(query)
+    out = []
+    for m in _CITE.finditer(q):
+        w = m.group(1).title().replace("Ex Ponto", "Epistulae ex Ponto").replace("Epistulae Ex Ponto", "Epistulae ex Ponto")
+        out.append((w, m.group(2), m.group(3) or ""))
+    for m in _CITE_BOOK_OF.finditer(q):
+        out.append((m.group(2).title(), m.group(1), ""))
+    return list(dict.fromkeys(out))
+
+
+def _dist1(a: str, b: str) -> bool:
+    """One insertion, deletion, substitution or swap apart?"""
+    if a == b:
+        return False
+    if len(a) == len(b):
+        d = [i for i in range(len(a)) if a[i] != b[i]]
+        return len(d) == 1 or (len(d) == 2 and d[1] == d[0] + 1 and a[d[0]] == b[d[1]] and a[d[1]] == b[d[0]])
+    if abs(len(a) - len(b)) != 1:
+        return False
+    sh, lo = (a, b) if len(a) < len(b) else (b, a)
+    return any(lo[:i] + lo[i + 1:] == sh for i in range(len(lo)))
+
+
 @dataclass
 class Entry:
     id: str
@@ -214,16 +313,109 @@ class Library:
             for t, d in self.post[f].items():
                 self.df[t] = max(self.df.get(t, 0), len(d))
 
+    def _deletes(self) -> dict[str, list[str]]:
+        """A typo index: every term (4+ letters) filed under itself and under each way of deleting one letter."""
+        if getattr(self, "_del", None) is None:
+            d: dict[str, list[str]] = defaultdict(list)
+            for t in self.df:
+                if len(t) >= 4:
+                    for v in {t} | {t[:i] + t[i + 1:] for i in range(len(t))}:
+                        d[v].append(t)
+            self._del = d
+        return self._del
+
+    def fuzzy(self, t: str) -> str | None:
+        """For a (stemmed) term the library has never seen: the library term one typo away, if there is a clear one."""
+        if len(t) < 4 or t in self.df:
+            return None
+        idx = self._deletes()
+        cands = {c for v in {t} | {t[:i] + t[i + 1:] for i in range(len(t))} for c in idx.get(v, ())}
+        ok = [c for c in cands if _dist1(t, c)]
+        if not ok:
+            return None
+        return max(ok, key=lambda c: (c[0] == t[0], len(c) == len(t), self.df.get(c, 0)))      # a typo is most likely a common word
+
+    def correct_query(self, query: str) -> tuple[str, list[tuple[str, str]]]:
+        """(query with the real work names added and typos in names/terms fixed, [(typed, fixed), ...]) for showing the user."""
+        q = add_work_names(query)
+        fixes = []
+        explained = alias_words(query)
+        for w in dict.fromkeys(re.findall(r"[A-Za-z]{5,}", q)):
+            t = stem(w.lower())
+            if t in self.df or t in _STOP or w.lower() in _ASK or w.lower() in explained:
+                continue
+            en = english()
+            if en is not None and w.lower() in en:                 # a real English word the library just does not use
+                continue
+            f = self.fuzzy(t)
+            if f:
+                fixes.append((w, f))
+                q += f" {f}"
+        return q, fixes
+
+    def by_cite(self, query: str, k: int = 3, exclude: set[str] | None = None, context: str = "") -> list[Hit]:
+        """Poem passages for a named citation ('Tristia 4.10', 'Metamorphoses 15'), best first.  A named poem is looked up
+        directly: a number is not a word the text search can match."""
+        out: list[Hit] = []
+        for work, book, poem in citations(query):
+            pat = re.compile(rf"^{re.escape(work)}\s+{book}\.{poem}(?!\d)" if poem else rf"^{re.escape(work)}\s+{book}(?!\d)", re.I)
+            found = [e for e in self.entries if e.kind.startswith("poem") and pat.match(e.title or "") and not (exclude and e.id in exclude)]
+            want = {t for t in terms(f"{query} {context}", query=True) if t in self.df} - {stem(w) for w in work.lower().split()}
+            def rank(ie):
+                i, e = ie
+                have = set(terms(e.body)) | set(terms(e.gloss))
+                return (-sum(self.idf(t) * (4.0 if _KINREL.search(t) else 1.0) for t in want if t in have), e.kind != "poem_pair", e.kind != "poem_eng", i)
+            found = [e for _, e in sorted(((i, e) for i, e in enumerate(found)), key=rank)]       # the passages that fit the question first
+            for e in found[:max(1, k)]:
+                out.append(Hit(e, 50.0, 1.0, [work.lower(), book], 5.0, 1))
+        seen, uniq = set(), []
+        for h in out:
+            if h.entry.id not in seen:
+                seen.add(h.entry.id)
+                uniq.append(h)
+        return uniq[:max(1, k)] if uniq else []
+
+    def read(self, query: str, k: int = 2, exclude: set[str] | None = None, about_him: bool = False, context: str = "") -> list[Hit]:
+        """What the library has for one look-up the model asked for mid-thought: named citations first, then the best text
+        matches that really match (one per title).  Looser than the first look, because the model asked for this."""
+        have = set(exclude or ())
+        out = self.by_cite(query, k=k, exclude=have, context=context)
+        have |= {h.entry.id for h in out}
+        seen = {(h.entry.head or "").lower() for h in out}
+        for h in self.search(query, k=10, exclude=have):
+            key = (h.entry.head or h.entry.id).lower()
+            if key in seen or not (h.ok() or (h.coverage >= 0.5 and h.score >= 3.0 and (h.title_hits or h.specific >= 3.0))):
+                continue
+            if about_him and story_poem(h.entry):                  # the question is about his own life: a story is no evidence
+                continue
+            seen.add(key)
+            out.append(h)
+            if len(out) >= k:
+                break
+        return out[:k]
+
+    def vocabulary(self) -> set[str]:
+        """Every word (lowercase, unstemmed) the library contains: names, Latin, rare terms.  Used by the profreader and for
+        fixing typos in a question."""
+        if getattr(self, "_vocab", None) is None:
+            v: set[str] = set()
+            for e in self.entries:
+                v.update(re.findall(r"[a-zà-ÿ]+(?:'[a-z]+)?", f"{e.title} {e.cite} {e.body}".lower()))
+            self._vocab = v
+        return self._vocab
+
     def idf(self, t: str) -> float:
         n = self.df.get(t, 0)
         return math.log(1 + (self.N - n + 0.5) / (n + 0.5))
 
     def search(self, query: str, k: int = 3, exclude: set[str] | None = None) -> list[Hit]:
+        cite_hits = self.by_cite(query, k=k, exclude=exclude)
+        query, _ = self.correct_query(query)                      # real work names added; typos in names fixed
         qt = [t for t in dict.fromkeys(terms(query, query=True))]
         qt += [latinize(t) for t in qt if latinize(t) != t]
         qt = [t for t in dict.fromkeys(qt) if t in self.df]
         if not qt:
-            return []
+            return cite_hits[:k]
         scores: dict[int, float] = defaultdict(float)
         matched: dict[int, set[str]] = defaultdict(set)
         for t in qt:
@@ -248,7 +440,18 @@ class Library:
             out.append(Hit(self.entries[i], scores[i], sum(self.idf(t) for t in m) / total, m, self.idf(m[0]), th))
             if len(out) >= k:
                 break
-        return out
+        if about_him:                                              # his own life: the poems where he speaks about it come after any strong match
+            good = [h for h in out if h.ok()]
+            seeds = []
+            for c in life_seeds(query):
+                seeds += [Hit(h.entry, 12.0 - 0.5 * i, 1.0, h.matched, 5.0, 1) for i, h in enumerate(self.by_cite(c, k=3, exclude=exclude, context=query))]
+            have = {h.entry.id for h in good}
+            merged = sorted(good + [h for h in seeds if h.entry.id not in have], key=lambda h: -h.score)
+            out = (merged + [h for h in out if not h.ok()])[:k * 2 if k > 1 else 1]
+        if cite_hits:
+            ids = {h.entry.id for h in cite_hits}
+            out = (cite_hits + [h for h in out if h.entry.id not in ids])[:k]
+        return out[:k]
 
     def persona_like(self, query: str) -> bool:
         """Is this (nearly) one of the questions the hand-written persona already answers?"""
@@ -360,6 +563,25 @@ def join_notes(hits, labeled: bool = False) -> str | None:
 # ------------------------------------------------------------------------------------------
 # building the library
 # ------------------------------------------------------------------------------------------
+# Irregular Latin family words the dictionary-stem gloss misses (pater, patris ... -> father), so an English question about a
+# father, mother, brother or wife can find the Latin line.  Added when the library loads, so no rebuild is needed.
+_KIN = [(r"pater|patr(?:is|i|em|e|es|um|ibus)|genitor\w*", "father parent"), (r"mater|matr(?:is|i|em|e|es|um|ibus)|genetrix", "mother parent"),
+        (r"frater|fratr(?:is|i|em|e|es|um|ibus)", "brother sibling"), (r"soror\w*", "sister sibling"),
+        (r"uxor\w*|coniu(?:x|g)\w*|coniunx", "wife husband spouse marriage"), (r"fili(?:us|i|o|um|orum|is)|nat(?:us|i|o|um)", "son child"),
+        (r"fili(?:a|ae|am|arum|abus)|nata\w*", "daughter child"), (r"av(?:us|i|o|um)", "grandfather")]
+_KIN_RE = [(re.compile(rf"^(?:{p})$"), g) for p, g in _KIN]
+
+
+def kin_gloss(latin: str) -> str:
+    out = []
+    for w in re.findall(r"[a-z]+", latinize((latin or "").lower())):
+        for rx, g in _KIN_RE:
+            if rx.match(w):
+                out.append(g)
+                break
+    return " ".join(dict.fromkeys(out))
+
+
 def _glosser():
     """A rough Latin -> English gloss, from Whitaker's stems: lets an English question find a Latin passage."""
     stems: dict[str, str] = {}
@@ -551,6 +773,11 @@ def load(rebuild: bool = False) -> Library:
     else:
         entries = [Entry(**json.loads(l)) for l in INDEX_FILE.read_text(encoding="utf8").splitlines() if l.strip()]
         entries = [e for e in entries if e.kind in BUILTIN_KINDS] + note_entries()
+    for e in entries:
+        if e.lat and e.kind.startswith("poem"):
+            g = kin_gloss(e.lat)
+            if g and g not in e.gloss:
+                e.gloss = f"{e.gloss} {g}".strip()
     return Library(entries)
 
 

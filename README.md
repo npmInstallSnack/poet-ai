@@ -364,3 +364,28 @@ Validation used to be the first 80 held-out examples, which were all hand-writte
 ### Training on MLX (Mac)
 
 `python -m ovid qwen train --engine mlx` (or Train tab, Qwen, *Training engine: MLX*; needs `pip install mlx-lm`) runs the same training job with Apple's MLX instead of PyTorch: same data, validation, early stopping, log lines and best-checkpoint rule, but usually faster and far lighter on memory because MLX works directly in unified memory. The adapter it saves is a normal PEFT adapter, so chat (PyTorch or MLX), the helper, the model menu and copying the folder to another computer all work as before. `python -m ovid helper train --engine mlx` does the same for the helper. Tested here: the adapter reproduces MLX's outputs when loaded by PEFT, and a full run (training, validation, early stop, loading the result) works on MLX's CPU build. The speedup on the Apple GPU is the part I could not measure; compare the `s/step` and `mem` in the log with a PyTorch run. If MLX misbehaves, `--engine torch` is unchanged.
+
+### Profreader, smarter look-ups and a more careful deep think (no training needed)
+
+All of this works at answer time, so it applies to any Qwen you have already trained, including a 3B.
+
+- **Profreader** (`python -m ovid profreader "Teh exile was definately hard"`, or pipe text into it) fixes spelling as words
+  pour in: every finished word is checked, the word still being written is never touched. In the app it runs on Qwen's answers
+  as they stream (Settings, "Fix spelling as it writes"; the answer shows a "Fixed N spellings" chip). It deliberately leaves
+  alone quotations, code, *italics*, links, names, Latin, British spellings, old English (thee, hath) and any sentence full of
+  unknown words. Install `pip install pyspellchecker` for the full English dictionary; without it only words close to words in the
+  notes and library are fixed.
+- **Look-ups**: typos in names are fixed against the library's own words ("Trista", "Tristea" find *Tristia*); nicknames like "art of
+  love" add the real title; a named citation ("Tristia 4.10", "book 8 of the Metamorphoses") is looked up directly, ranked by how well
+  each passage fits your question; Latin family words get English glosses (pater: father) so "what did your father say" finds
+  *saepe pater dixit*; questions about Ovid's own life are pointed at the poems where he speaks about it (*Tristia* 4.10, 1.3, 2, 3.10
+  ...), never at story poems, where a character's father is not his.
+- **Deep think reads the library as it needs it.** Each round the model can end its notes with `Search: ...` lines; the app looks
+  them up, adds what it finds to the notes the next round reads (and says so in the thinking panel), and tells the model when
+  nothing was found so it does not make the subject up. A round that only copies the last one stops the thinking instead of
+  wasting time; the model can say "No changes".
+- **Honesty**: the thinking and writing prompts carry an honesty rule (leave out what you are not sure of; tag facts (notes), (sure)
+  or (unsure) and write only the first two), temperatures are lower, quotations are checked against the notes, and a built-in reference
+  check (`ovid/refcheck.py`, a short table of which famous stories are in which book of the *Metamorphoses*) removes sentences like
+  "Orpheus in Metamorphoses 15". What was left out is shown in a "Left out after checking" chip. That table is a checker, not
+  library content; edit `BOOKS` in the file to correct it.

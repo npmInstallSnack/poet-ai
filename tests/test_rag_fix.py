@@ -99,3 +99,179 @@ def test_deep_think_removes_bad_quotes_and_reports_them():
 
 def test_library_note_tags_never_show_in_the_thinking():
     assert "[Library notes]" not in deepthink.verdict("[Library notes]\nMy plan is X.\n[/Library notes]")[0]
+
+
+# ---------------------------------------------------------------- profreader, smarter lookup, reading while thinking
+import pytest
+
+from ovid import profreader, refcheck
+
+pytest.importorskip("spellchecker")
+
+
+def test_profreader_fixes_real_typos_and_leaves_everything_else_alone():
+    p = profreader.Proofreader(known=["tomis", "daphne"])
+    out = p.fix("Teh exile was definately hard, becuase I recieve no letters. Daphne fled to Tomis; thee hath wich.")
+    assert out == "The exile was definitely hard, because I receive no letters. Daphne fled to Tomis; thee hath which."
+    safe = 'Colour and travelled are fine. "Teh quote stays" and `teh code`, *teh italics*. Arma virumque cano Troiae qui primus ab oris.'
+    assert p.fix(safe) == safe                                   # British spellings, quotes, code, italics, Latin
+    assert profreader.Proofreader().fix("Hector, Priam and Tomis") == "Hector, Priam and Tomis"            # names untouched
+
+
+def test_profreader_never_touches_the_word_still_being_written():
+    p = profreader.Proofreader()
+    assert p.fix("The poet wrote beautfu", final=False) == "The poet wrote beautfu"
+    assert p.fix("The poet wrote beautful ", final=False) == "The poet wrote beautiful "
+    grow = ""
+    for ch in "He was definately an exile, teh poet.":
+        grow += ch
+        shown = p.fix(grow, final=False)
+        assert shown.startswith("He was ") or len(grow) < 8
+    assert p.fix(grow, final=True) == "He was definitely an exile, the poet."
+
+
+def test_profreader_uses_the_notes_and_library_words():
+    assert profreader.Proofreader().fix("The pyrrhic stuff") == "The pyrrhic stuff"
+    p = profreader.for_library(lib(), "Often my father said: why try a useless art?")
+    assert p.is_known("homer") and p.is_known("maidenhead") and p.fix("teh maidenhead") == "the maidenhead"
+
+
+def test_profreader_streams_chunks_and_keeps_open_quotes_intact():
+    p = profreader.Proofreader()
+    out = "".join(p.feed(c) for c in ["Teh poe", "t wrote 'hello' and ", 'said "teh', ' quote" definately ', "well."]) + p.flush()
+    assert out == 'The poet wrote \'hello\' and said "teh quote" definitely well.'
+
+
+def test_a_misspelled_work_name_still_finds_the_poem():
+    l = lib()
+    assert [h.entry.id for h in l.search("what does Trista say about my father", k=3)][:1] == ["p2"]
+    q, fixes = l.correct_query("Tell me about Tristea")
+    assert "Tristia" in q
+    q2, _ = l.correct_query("the art of love")
+    assert "Ars Amatoria" in q2 and "Metamorphoses" in L.add_work_names("Metamorphosis themes")
+    assert l.fuzzy("daphnee") is None or l.fuzzy("daphnee")                      # never crashes on unseen terms
+
+
+def test_a_named_citation_is_looked_up_directly():
+    l = L.Library([L.Entry(id=f"t{i}", kind="poem_eng", title=t, cite=f"{t}, lines 1-6 (English translation)", eng=f"line about something number {i} " * 4)
+                   for i, t in enumerate(["Tristia 4.10", "Tristia 4.1", "Metamorphoses 15", "Metamorphoses 1", "Metamorphoses 10"])])
+    assert [h.entry.title for h in l.by_cite("what happens in Tristia 4.10?")] == ["Tristia 4.10"]
+    assert [h.entry.title for h in l.by_cite("book 15 of the Metamorphoses")] == ["Metamorphoses 15"]
+    assert [h.entry.title for h in l.search("Tell me about Metamorphoses 1", k=3)][0] == "Metamorphoses 1"
+    assert L.citations("Ex Ponto 2.3 and tristia 4") == [("Epistulae ex Ponto", "2", "3"), ("Tristia", "4", "")]
+
+
+def test_reference_check_flags_only_real_contradictions():
+    t = ("In Metamorphoses 6, the goddess Minerva transforms herself. The transformation of Orpheus in Metamorphoses 15 is moving. "
+         "Daphne in Metamorphoses 1 flees. Orpheus sings in book 10 of the Metamorphoses. Proserpina in Metamorphoses 13 is taken.")
+    found = refcheck.audit(t)
+    assert [p["figure"] for p in found] == ["Orpheus", "Proserpina"]
+    clean = refcheck.scrub(t, found)
+    assert "Orpheus in Metamorphoses 15" not in clean and "Daphne in Metamorphoses 1 flees" in clean and "book 10" in clean
+    assert refcheck.describe(found)[0].startswith("Orpheus is in Metamorphoses 10, 11")
+    assert refcheck.audit("Hector and Priam in Metamorphoses 12.") == []
+
+
+class _Think:
+    """Scripted stand-in for Qwen: thinking replies play back in order, the writer returns `answer`."""
+    class _Tok:
+        def __call__(self, t, add_special_tokens=False):
+            return {"input_ids": list(range(len(t.split())))}
+
+    def __init__(self, rounds, answer):
+        self.rounds, self.answer, self.calls, self.tok = list(rounds), answer, [], self._Tok()
+
+    def plain(self):
+        return self
+
+    def complete(self, system, turns, s, on_text=None, cancelled=lambda: False, max_new=260, temp=0.2, prefix=""):
+        self.calls.append({"system": system, "user": turns[-1][0]})
+        out = self.rounds.pop(0) if "private thinking mind" in system else self.answer
+        if on_text:
+            on_text(out)
+        return out
+
+
+NOTES_A = "- He wanted public life for me, as the poem says (notes).\n- Homer left no wealth (notes).\n- Outline: father, Homer, verse, exile (sure). " * 3
+
+
+def test_deep_think_reads_the_library_when_it_asks_and_uses_what_it_finds():
+    from ovid import deepthink
+    l = lib()
+    long_answer = "**Short answer** My father wanted the courts for me. " + "He said Homer left no wealth, and I wrote verse anyway. " * 30
+    m = _Think([NOTES_A.replace("(notes)", "(sure)") + "\nSearch: Tristia 4.10\nSearch: none\n[MORE]",
+                "- Checked: Homer left no wealth (notes). Father wanted public life (notes). The Tristia poem is Ovid speaking (notes). Outline: courts, Homer, verse.\n[READY]"],
+               long_answer)
+    g = {"text": ""}
+    out = deepthink.run(m, [], "write about your father's disapproval", None, {"deep_rounds": 4}, g, lib=l)
+    r1, r2 = g["thinking"]["rounds"][:2]
+    assert r1["reads"][0]["query"] == "Tristia 4.10" and r1["reads"][0]["found"] and "Tristia 4.10" in r1["reads"][0]["found"][0]
+    assert "Search:" not in r1["text"]
+    assert "Often my father said" in m.calls[1]["user"] and "[What this is: A poem in which Ovid speaks" in m.calls[1]["user"]       # round 2 really reads it
+    assert "found Tristia 4.10" in m.calls[1]["user"]
+    assert [h.entry.id for h in g["_read"]] == ["p2"] and "Often my father said" in g["_deep_note"]
+    assert "HONESTY RULE" in m.calls[0]["system"] and "LIBRARY RULE" in m.calls[1]["system"]
+    assert deepthink.words(out) > 150 and g["text"] == out
+
+
+def test_deep_think_stops_when_a_round_only_copies_the_last_one():
+    from ovid import deepthink
+    notes = "- Augustus relegated the poet to Tomis in AD 8, the poems say (sure). Outline: cause, journey, life, legacy. " * 3
+    m = _Think([notes + "\n[MORE]", notes + "\n[MORE]", "should never be asked"], "**Answer** " + "A real sentence about exile. " * 40)
+    g = {"text": ""}
+    deepthink.run(m, [], "why exile?", None, {"deep_rounds": 4, "deep_min": 1}, g)
+    rounds = g["thinking"]["rounds"]
+    assert len(rounds) == 2 and rounds[1].get("same") and rounds[1]["text"] == "The notes did not change." and rounds[1]["verdict"] == "ready"
+    m2 = _Think([notes + "\n[MORE]", "No changes\n[READY]"], "**Answer** " + "A real sentence about exile. " * 40)
+    g2 = {"text": ""}
+    deepthink.run(m2, [], "why exile?", None, {"deep_rounds": 4, "deep_min": 1}, g2)
+    assert g2["thinking"]["rounds"][1]["same"] and len(g2["thinking"]["rounds"]) == 2
+
+
+def test_deep_think_audit_removes_wrong_books_and_strips_tags_even_without_notes():
+    from ovid import deepthink
+    answer = ("**Short answer** The poem changes things (sure). " + "Real filler sentence about change. " * 30 +
+              "Orpheus is transformed in Metamorphoses 15. Daphne becomes a tree in Metamorphoses 1.")
+    m = _Think(["- notes about change and art, with enough different words here to count as a real set of notes for the writer to use now.\n[READY]"] * 2, answer)
+    g = {"text": ""}
+    out = deepthink.run(m, [], "themes of change?", None, {"deep_rounds": 3, "deep_min": 1}, g)
+    assert "Orpheus" not in out and "Daphne becomes a tree in Metamorphoses 1" in out and "(sure)" not in out
+    assert g["removed"] and g["removed"][0].startswith("Orpheus is in Metamorphoses 10")
+
+
+def test_deep_think_runs_the_profreader_on_what_it_writes():
+    from ovid import deepthink
+    answer = "**Short answer** The exile was definately hard. " + "A true sentence about the poet and his sea. " * 40
+    m = _Think(["- some notes about the exile, with enough words to count as notes for the plan.\n[READY]"] * 2, answer)
+    g = {"text": "", "_proof": profreader.Proofreader()}
+    out = deepthink.run(m, [], "exile?", None, {"deep_rounds": 3, "deep_min": 1}, g)
+    assert "definitely" in out and "definately" not in out and g["proofread"] == ["definately → definitely"]
+
+
+def test_kin_gloss_lets_an_english_question_find_a_latin_family_line():
+    assert "father" in L.kin_gloss("saepe pater dixit studium quid inutile temptas") and "mother" in L.kin_gloss("matris")
+    assert L.kin_gloss("arma virumque cano") == ""
+    e = L.Entry(id="x", kind="poem_lat", title="Tristia 4.10", cite="Tristia 4.10, lines 21-24", lat="saepe pater dixit studium quid inutile temptas", gloss="often say useless")
+    other = L.Entry(id="y", kind="poem_lat", title="Tristia 4.10", cite="Tristia 4.10, lines 1-4", lat="ille ego qui fuerim tenerorum lusor amorum", gloss="that i be")
+    e.gloss += " " + L.kin_gloss(e.lat)
+    l = L.Library([e, other])
+    assert l.by_cite("Tristia 4.10", k=2, context="what did your father say?")[0].entry.id == "x"
+
+
+def test_life_questions_are_routed_to_the_poems_where_he_speaks_about_his_life():
+    assert L.life_seeds("how did your father's disapproval affect your poetry") == ["Tristia 4.10"]
+    assert L.life_seeds("why were you exiled") == ["Tristia 2", "Tristia 1.3"]
+    assert L.life_seeds("what is the capital of France") == []
+    ents = [L.Entry(id="s", kind="poem_eng", title="Metamorphoses 1", cite="Metamorphoses 1, lines 1-6 (English translation)", eng="father father father poetry poetry life life of the world"),
+            L.Entry(id="t", kind="poem_eng", title="Tristia 4.10", cite="Tristia 4.10, lines 21-26 (English translation)", eng="Homer left no wealth, my sire said, and the verse of the sea.")]
+    l = L.Library(ents)
+    got = [h.entry.id for h in l.search("how did your father's disapproval affect your poetry throughout your life", k=3)]
+    assert got[0] == "t" and "s" not in got                      # the story is skipped, the autobiography is offered even without a word match
+
+
+def test_a_typo_becomes_the_common_library_word_and_aliases_are_not_guessed_twice():
+    l = L.Library([L.Entry(id=str(i), kind="poem_eng", title="Tristia 1.1", cite="Tristia 1.1", eng="tristis sorrow") for i in range(3)] +
+                  [L.Entry(id="r", kind="history", title="Tristem", text="rare word tristem here", group="G")])
+    q, fixes = l.correct_query("what does Tristea say")
+    assert "Tristia" in q and "tristem" not in q and fixes == []
+    assert l.fuzzy("tristem") is None                            # already a word it knows

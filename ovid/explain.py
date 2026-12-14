@@ -121,16 +121,19 @@ def gist(model, entry, s: dict, on_text=None, cancelled=lambda: False, max_new: 
 LEAD = "**What it says:** "
 
 
-def add_gist(model, hits, text: str, s: dict, gen: dict, cancelled=lambda: False, proof=None) -> str:
+def add_gist(model, hits, text: str, s: dict, gen: dict, cancelled=lambda: False, proof=None, question: str = "") -> str:
     """If `text` is just a pasted passage, stream the explanation under it.  Returns the (possibly extended) answer."""
     entry = bare_quote(text, hits)
     if entry is None:
         return text
     base = text.rstrip()
+    from .library import _WANTS_TEXT
+    swap = bool(question) and not _WANTS_TEXT.search(question)      # nobody asked for the words: say what they mean instead of pasting them
+    cite = entry.cite or entry.title
 
     def show(t: str) -> None:
         t = proof.fix(t, final=False) if proof else t
-        gen["text"] = f"{base}\n\n{LEAD}{t}"
+        gen["text"] = f"{t}\n\n*({cite})*" if swap else f"{base}\n\n{LEAD}{t}"
 
     try:
         g = gist(model, entry, s, show, cancelled)
@@ -144,7 +147,7 @@ def add_gist(model, hits, text: str, s: dict, gen: dict, cancelled=lambda: False
     work = work_of(entry)
     gen["_ctx"] = f"{WORKS.get(work, '')} {work}"       # words the explanation may use without being flagged as 'not in my notes'
     gen["gist"] = entry.head
-    final = f"{base}\n\n{LEAD}{g}"
+    final = f"{g}\n\n*({cite})*" if swap else f"{base}\n\n{LEAD}{g}"
     gen["text"] = final
     return final
 

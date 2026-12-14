@@ -404,3 +404,26 @@ def test_deep_think_never_keeps_the_models_own_latin_or_translation():
     assert "hinc ego" not in out and "These lines" not in out and out.startswith("My father spoke to me.") and out.endswith("I kept writing anyway.")
     assert "can't be trusted" in quotes.describe(found)[0]
     assert quotes.audit(t, note, "q", ()) == [] and not quotes.latin_ish("my father said that I should not write poems at all")
+
+
+def test_questions_about_a_work_find_notes_not_pasted_poems():
+    lib = L.load()
+    for q in ("Was your amores successful?", "what came after amores?", "Tell me about the Tristia", "Why did augustus not like the ars amatoria"):
+        assert L.about_work(q, lib), q
+        assert not [h for h in lib.search(q, k=10) if h.entry.kind.startswith("poem")], q
+        assert not [h for h in lib.retrieve_many(q, k=4) if h.entry.kind.startswith("poem")], q
+    for q in ("Quote a passage from the Amores", "show me lines from the Tristia", "Tristia 4.10", "what is that in english", "What did you write after you were exiled?", "Tell me about Daphne"):
+        assert not L.about_work(q, lib), q
+    assert any(h.entry.kind.startswith("poem") for h in lib.search("Quote a passage from the Amores", k=6))
+    assert any(h.entry.kind.startswith("poem") for h in lib.search("Tristia 4.10", k=3))
+
+
+def test_an_unrequested_pasted_poem_is_swapped_for_what_it_means():
+    h = _trist_hit()
+    reply = "Here I am telling Augustus that I wrote these verses as jokes, and that the sorrow of exile only came afterwards as my punishment."
+    gen = {"text": BARE}
+    out = explain.add_gist(_Explainer(reply), [h], BARE, {}, gen, question="what was your defence to Augustus?")
+    assert "his ego deceptus" not in out and out.startswith("Here I am telling Augustus") and "*(Tristia 2.1, lines 493-496)*" in out
+    gen = {"text": BARE}
+    out = explain.add_gist(_Explainer(reply), [h], BARE, {}, gen, question="show me the lines of the Tristia")
+    assert out.startswith(BARE) and "**What it says:**" in out                 # asked for the words: keep them, explain underneath

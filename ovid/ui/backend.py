@@ -346,7 +346,7 @@ class Engine:
                     gen["text"] = proof.fix(text, final=True) if proof else text
                     if s.get("explain_quotes", True) and hits and not self._cancel:        # a pasted passage is a citation, not an answer: say what it is about
                         from .. import explain
-                        text = explain.add_gist(model, hits, gen["text"], s, gen, lambda: self._cancel, proof)
+                        text = explain.add_gist(model, hits, gen["text"], s, gen, lambda: self._cancel, proof, question=line)
                     gen["proofread"] = proof.changes() if proof else []
                     ids.extend(model.tok(text, add_special_tokens=False)["input_ids"])
                     self._check(gen)

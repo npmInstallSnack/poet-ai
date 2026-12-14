@@ -62,6 +62,24 @@ def personal(query: str) -> bool:
     return bool(_YOU.search(query) and _LIFE.search(query) and not _STORY_WORK.search(query))
 
 
+_WANTS_TEXT = re.compile(r"\b(?:quot\w+|passages?|lines?|verses?|stanzas?|excerpts?|recite|read (?:me|us|out|it|that)|show me|translat\w*|"
+                         r"in (?:latin|english)|latin|couplets?|text of|\d+\.\d+|book\s+\d+|what does (?:it|that|this) say|what is that)\b", re.I)
+
+
+def about_work(query: str, lib: "Library | None" = None) -> bool:
+    """A question about a WORK as a whole ("Was your Amores successful?", "what came after the Amores?"), not a request for its
+    words.  Hundreds of passages are titled "Amores 1.2" and would bury the notes that actually answer it, so for these
+    questions poem passages are not retrieved at all (ask for a quote or a passage and they come back)."""
+    if _WANTS_TEXT.search(query) or personal(query) or len(query.split()) > 10:
+        return False
+    if lib is not None:                                       # naming a figure of a story ("... the story of Daphne") is a story question
+        if lib._myth_titles is None:
+            lib._myth_titles = {e.title.lower() for e in lib.entries if e.kind == "myth" and e.title}
+        if any(w in lib._myth_titles for w in re.findall(r"[a-z]+", query.lower()) if len(w) > 3):
+            return False
+    return any(re.search(pat, query, re.I) for pat, _ in WORK_ALIASES)
+
+
 def off_topic(e: "Entry", question: str) -> bool:
     """For a question about Ovid's own life, a dictionary entry about some other figure (Sappho, Assaracus ...) is noise unless
     the question names it."""
@@ -310,6 +328,7 @@ class Library:
         self.entries = entries
         self.by_id = {e.id: e for e in entries}
         self._persona = None
+        self._myth_titles = None
         self.k1, self.b = 1.4, 0.75
         self.post: dict[str, dict[str, dict[int, int]]] = {f: defaultdict(dict) for f in FIELD_W}
         self.len: dict[str, list[int]] = {f: [] for f in FIELD_W}
@@ -432,6 +451,7 @@ class Library:
 
     def search(self, query: str, k: int = 3, exclude: set[str] | None = None) -> list[Hit]:
         cite_hits = self.by_cite(query, k=k, exclude=exclude)
+        no_poems = about_work(query, self)                              # asked about the work, not for its words
         query, _ = self.correct_query(query)                      # real work names added; typos in names fixed
         qt = [t for t in dict.fromkeys(terms(query, query=True))]
         qt += [latinize(t) for t in qt if latinize(t) != t]
@@ -456,6 +476,8 @@ class Library:
             if exclude and self.entries[i].id in exclude:
                 continue
             if about_him and story_poem(self.entries[i]):          # "your father" must not find Daphne's father
+                continue
+            if no_poems and self.entries[i].kind.startswith("poem"):
                 continue
             m = sorted(matched[i], key=lambda t: -self.idf(t))
             th = sum(1 for t in m if i in self.post["title"].get(t, {}))

@@ -464,3 +464,16 @@ def test_follow_ups_about_a_work_search_the_work_not_the_words_of_the_last_answe
         assert got and all(not x.entry.kind.startswith("poem") for x in got), line
         assert "n1" in {x.entry.id for x in got}, line
     assert "nopoemsmarker" not in ask.retrieval_query(h, "what is that in english")
+
+
+def test_mlx_engine_device_never_reaches_pytorch():
+    import torch
+    from ovid.train import pick_device
+    assert isinstance(pick_device("mlx"), torch.device) and isinstance(pick_device("nonsense"), torch.device)
+    from ovid.ui import backend
+    class E: device = "mlx"
+    b = backend.Api.__new__(backend.Api)
+    b._engine = E()
+    assert isinstance(b._torch_device({"device": "mlx"}), torch.device)
+    E.device = torch.device("cpu")
+    assert b._torch_device({}) == torch.device("cpu")

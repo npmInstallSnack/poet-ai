@@ -29,8 +29,11 @@ from .paths import CKPT, PROCESSED
 
 
 def pick_device(name: str = "auto") -> torch.device:
-    if name != "auto":
-        return torch.device(name)
+    if name not in ("auto", "mlx", ""):
+        try:
+            return torch.device(name)
+        except (RuntimeError, ValueError):
+            pass                                          # not a PyTorch device: pick one
     if torch.cuda.is_available():
         return torch.device("cuda")
     if torch.backends.mps.is_available():

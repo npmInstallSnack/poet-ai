@@ -534,7 +534,7 @@ class Api:
             now = time.time()
             msgs = list(before) + [{"role": "user", "text": text, "ts": now, **({"quote": quote} if quote else {})},
                                    {"role": "assistant", "text": "", "ts": now, "pending": True}]
-            r = self._img.start(chat["id"], len(msgs) - 1, want, s, self._engine.device or pick_device(s["device"]))
+            r = self._img.start(chat["id"], len(msgs) - 1, want, s, self._torch_device(s))
             if r.get("error"):
                 return r
             self._active = self._img
@@ -560,6 +560,12 @@ class Api:
         self._engine.stop()
         self._img.stop()
         return True
+
+    def _torch_device(self, s: dict):
+        """A PyTorch device for image generation and the helper bot.  The MLX engine's device is the string "mlx", which
+        PyTorch does not know."""
+        d = self._engine.device
+        return d if isinstance(d, torch.device) else pick_device(s.get("device", "auto"))
 
     def poll(self) -> dict:
         """Called by the page ~15x per second while Ovid is answering."""
@@ -927,7 +933,7 @@ class Api:
         if getattr(self, "_hlm", None) is None or self._hlm_name != ad.name:
             from ..qwen import QwenChat
             from ..train import pick_device
-            self._hlm = QwenChat(ad.name, self._engine.device or pick_device(self._store.settings()["device"]))
+            self._hlm = QwenChat(ad.name, self._torch_device(self._store.settings()))
             self._hlm_name = ad.name
         return self._hlm
 

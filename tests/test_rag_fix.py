@@ -448,3 +448,19 @@ def test_from_my_notes_is_never_shown():
     assert tidy("From my notes: Amores 1.2, lines 5-8:\n\nNam puto") == "Amores 1.2, lines 5-8:\n\nNam puto"
     assert tidy("Sure. from my notes, he left.") == "Sure. he left."
     assert tidy("From my no") == "" and tidy("From my") == "" and tidy("Fine answer.") == "Fine answer."
+
+
+def test_follow_ups_about_a_work_search_the_work_not_the_words_of_the_last_answer():
+    from ovid import ask
+    notes = [L.Entry(id="n1", kind="fact", title="Early success", text="My first work, the Amores, had an immediate success and was followed by the Heroides.", q=["Was your first work successful?"]),
+             L.Entry(id="n2", kind="fact", title="Amores", text="The Amores was my first published work.", tags=["amores"])]
+    poems = [L.Entry(id=f"p{i}", kind="poem_eng", title=f"Metamorphoses 15", cite=f"Metamorphoses 15, lines {i}-{i+3}", eng=f"what did you make after it, a poem about making things {i}") for i in range(30)]
+    filler = [L.Entry(id=f"f{i}", kind="fact", title=f"Topic {i}", text=f"unrelated matter {i} about wine and roads") for i in range(80)]
+    lb = L.Library(notes + poems + filler)
+    h = [("What was your first work?", "My first published work was the Amores, or Love Poems. Corinna was an elusive lover.", None)]
+    for line in ("Was it successful?", "what did you make after it"):
+        q = ask.retrieval_query(h, line)
+        got = lb.retrieve_many(q, k=3)
+        assert got and all(not x.entry.kind.startswith("poem") for x in got), line
+        assert "n1" in {x.entry.id for x in got}, line
+    assert "nopoemsmarker" not in ask.retrieval_query(h, "what is that in english")

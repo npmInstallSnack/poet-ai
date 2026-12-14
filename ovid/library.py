@@ -70,6 +70,8 @@ def about_work(query: str, lib: "Library | None" = None) -> bool:
     """A question about a WORK as a whole ("Was your Amores successful?", "what came after the Amores?"), not a request for its
     words.  Hundreds of passages are titled "Amores 1.2" and would bury the notes that actually answer it, so for these
     questions poem passages are not retrieved at all (ask for a quote or a passage and they come back)."""
+    if "nopoemsmarker" in query:                              # set by ask.retrieval_query for a follow-up about a work
+        return True
     if _WANTS_TEXT.search(query) or personal(query) or len(query.split()) > 10:
         return False
     if lib is not None:                                       # naming a figure of a story ("... the story of Daphne") is a story question
@@ -114,7 +116,7 @@ SYNONYMS = [
     (r"\bbanish\w*|\bexpel\w*|\bdriven out\b|\bsent away\b|\bkicked out\b|\bcast out\b|\bdeport\w*", "exile relegated relegatio"),
     (r"\bdied\b|\bdeath\b|\bdie\b|\bburied\b", "died death"),
     (r"\bwhy (?:did|were|was) (?:you|augustus|the emperor)", "reason cause crime poem mistake"),
-    (r"\bcame after\b|\bcomes after\b|\bwrite after\b|\bwrote after\b|\bnext\b|\bfollow(?:ed|ing)? (?:it|that|up)\b|\bafter the\b", "followed"),
+    (r"\bmake after\b|\bmade after\b|\bafter it\b|\bcame after\b|\bcomes after\b|\bwrite after\b|\bwrote after\b|\bnext\b|\bfollow(?:ed|ing)? (?:it|that|up)\b|\bafter the\b", "followed"),
 ]
 
 

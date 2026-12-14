@@ -40,11 +40,20 @@ def is_follow_up(history, line: str) -> bool:
     return not names and len(terms(line, query=True)) <= 1      # "what is that in english", "tell me more about this one"
 
 
+NO_POEMS = "nopoemsmarker"                 # tells library.about_work: a question about the work, give notes not passages
+
+
 def retrieval_query(history, line: str) -> str:
     """"Cite a source for that" or "what is that in English" means nothing on its own: look up what Ovid just said (and
     the passage it quoted), not the follow-up words."""
     if is_follow_up(history, line):
-        return f"{history[-1][1]} {line}"
+        from .library import WORK_ALIASES, _WANTS_TEXT, personal
+        prev_q, prev_a = history[-1][0], history[-1][1]
+        works = list(dict.fromkeys(name for pat, name in WORK_ALIASES if re.search(pat, f"{prev_q} {prev_a}", re.I)))
+        if works and not _WANTS_TEXT.search(line) and not _WANTS_TEXT.search(prev_a) and not personal(f"{prev_q} {line}"):
+            # "Was it successful?" after an answer about the Amores: ask about the work, not about the words of the answer
+            return f"{' '.join(works[:2])} {prev_q} {line} {NO_POEMS}"
+        return f"{prev_a} {line}"
     return line
 
 

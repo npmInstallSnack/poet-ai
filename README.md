@@ -389,3 +389,7 @@ All of this works at answer time, so it applies to any Qwen you have already tra
   check (`ovid/refcheck.py`, a short table of which famous stories are in which book of the *Metamorphoses*) removes sentences like
   "Orpheus in Metamorphoses 15". What was left out is shown in a "Left out after checking" chip. That table is a checker, not
   library content; edit `BOOKS` in the file to correct it.
+
+### Saying what a quoted passage is about
+
+If the model answers a poem question with just a pasted passage, Ovid now adds a **What it says** line under it. The plain Qwen writes it from only the passage, its title and a one-line note about the work (`ovid/explain.py`), so it can't wander off. Turn it off with *Explain quoted passages* in Settings. No retraining needed.

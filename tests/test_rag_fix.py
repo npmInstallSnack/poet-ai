@@ -305,3 +305,75 @@ def test_the_map_only_shows_when_the_answer_or_question_is_about_places_and_date
     assert atlas.atlas("In AD 8 Augustus sent me to Tomis.", "")["has"] is True              # a date and a place
     assert atlas.atlas("I went from Rome to Tomis.", "")["has"] is True                       # two places
     assert atlas.atlas("Nothing here.", "where?")["has"] is False
+
+
+# ---------------------------------------------------------------- saying what a quoted passage is about
+from ovid import explain
+
+TRIST = ("his ego deceptus non tristia carmina feci,\nsed tristis nostros poena secuta iocos.\n"
+         "denique nec video tot de scribentibus unum,\nquem sua perdiderit Musa; repertus ego.")
+BARE = "Tristia 2.1, lines 493-496:\n\n" + TRIST
+
+
+def _trist_hit():
+    from types import SimpleNamespace
+    e = L.Entry(id="x", kind="poem_lat", title="Tristia 2.1", cite="Tristia 2.1, lines 493-496", lat=TRIST, gloss="deceive sad poem punish joke muse")
+    return SimpleNamespace(entry=e)
+
+
+class _Explainer:
+    def __init__(self, reply):
+        self.reply, self.calls = reply, []
+
+    def plain(self):
+        return self
+
+    def complete(self, system, turns, s, on_text=None, cancelled=lambda: False, max_new=260, temp=0.2, prefix=""):
+        self.calls.append((system, turns[-1][0]))
+        if on_text:
+            on_text(self.reply)
+        return self.reply
+
+
+def test_a_pasted_passage_is_recognised_and_a_real_answer_is_not():
+    h = _trist_hit()
+    assert explain.bare_quote(BARE, [h]) is h.entry
+    assert explain.bare_quote(BARE.replace("Tristia 2.1, lines 493-496:", "Here is one."), [h]) is h.entry
+    prose = ("This is where I defend myself to Augustus. I say my poems were jokes, and that the sorrow came later, as the penalty "
+             "that followed them. " + TRIST)
+    assert explain.bare_quote(prose, [h]) is None                               # it already explained itself
+    assert explain.bare_quote("I was relegated in AD 8.", [h]) is None and explain.bare_quote("", [h]) is None
+
+
+def test_the_explanation_is_grounded_on_the_passage_and_added_under_it():
+    h = _trist_hit()
+    m = _Explainer("Here I am telling Augustus that I wrote these verses as jokes, not as sad poems, and that the sorrow of exile only came afterwards as my punishment. "
+                   "I add that no other writer I can see was ruined by his own Muse, so I stand alone.")
+    gen = {"text": BARE}
+    out = explain.add_gist(m, [h], BARE, {"deep_base": True}, gen, proof=profreader.Proofreader())
+    assert out.startswith(BARE) and "\n\n**What it says:** Here I am telling Augustus" in out and gen["text"] == out and gen["gist"] == "Tristia 2.1, lines 493-496"
+    system, user = m.calls[0]
+    assert "ONLY what is given" in system and "five books of poems of sorrow written from his exile at Tomis" in user and "his ego deceptus" in user
+    assert "Ovid speaks here about his own life" in user and "deceive sad poem" in user          # who speaks, and the dictionary hints
+    assert "Tristia" in gen["_ctx"]
+
+
+def test_a_useless_explanation_is_dropped_and_other_answers_are_untouched():
+    h = _trist_hit()
+    for bad in ("", "I cannot help with that request, sorry about it all.", "Hmm."):
+        gen = {"text": BARE}
+        assert explain.add_gist(_Explainer(bad), [h], BARE, {}, gen) == BARE and gen["text"] == BARE and "gist" not in gen
+    gen = {"text": "He was relegated."}
+    m = _Explainer("unused " * 20)
+    assert explain.add_gist(m, [h], "He was relegated.", {}, gen) == "He was relegated." and m.calls == []
+
+    class Boom(_Explainer):
+        def complete(self, *a, **k):
+            raise RuntimeError("out of memory")
+    assert explain.add_gist(Boom(""), [h], BARE, {}, {"text": BARE}) == BARE                    # never lose the answer for a bonus
+
+
+def test_story_passages_are_explained_as_a_story_not_as_ovid_speaking():
+    e = L.Entry(id="s", kind="poem_eng", title="Metamorphoses 1", cite="Metamorphoses 1, lines 480-486 (English translation)", eng=DAPHNE)
+    u = explain._user(e)
+    assert "said by a character in the story" in u and "epic poem in fifteen books" in u and "Daphne" in u and "Ovid speaks here" not in u

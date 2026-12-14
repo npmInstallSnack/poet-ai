@@ -41,6 +41,7 @@ DEFAULTS = {
     "latin_click": True,                              # click a Latin word for its dictionary entry
     "helper_trained": True,                           # use the trained helper (python -m ovid helper train) when one exists
     "library_look": True,                             # Qwen: see a list of relevant library subjects and choose what to read before answering
+    "explain_quotes": True,                           # Qwen: under a pasted poem passage, add a plain-English line on what it is about (ovid/explain.py)
     "proofread": True,                                # Qwen: fix misspellings in the words as they stream in (ovid/profreader.py)
     "use_memory": True,                               # let Ovid read the memory notes (what you and the helper saved about you)
     "qwen_engine": "auto",                            # auto | torch | mlx

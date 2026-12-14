@@ -219,6 +219,8 @@ class Engine:
         try:
             from .. import grounding
             note = (gen.get("note") or {}).get("text")
+            if note and gen.get("_ctx"):                           # what the explainer was told about the work (not a source, but not an invention)
+                note = f"{note}\n{gen['_ctx']}"
             gen["facts"] = grounding.unsupported(gen["text"], note, gen.get("_q", ""), gen.get("_history", ())) if note and not gen["error"] else []
             if note and not gen["error"]:                          # quotations that are not in the notes, or are credited to the wrong person
                 from .. import quotes
@@ -333,6 +335,9 @@ class Engine:
                     text = model.generate(history, line, gen["note"]["text"] if hit else None, s, on_text, lambda: self._cancel)
                     gen["stopped"] = self._cancel
                     gen["text"] = proof.fix(text, final=True) if proof else text
+                    if s.get("explain_quotes", True) and hits and not self._cancel:        # a pasted passage is a citation, not an answer: say what it is about
+                        from .. import explain
+                        text = explain.add_gist(model, hits, gen["text"], s, gen, lambda: self._cancel, proof)
                     gen["proofread"] = proof.changes() if proof else []
                     ids.extend(model.tok(text, add_special_tokens=False)["input_ids"])
                     self._check(gen)

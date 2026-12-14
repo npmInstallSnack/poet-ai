@@ -114,6 +114,7 @@ SYNONYMS = [
     (r"\bbanish\w*|\bexpel\w*|\bdriven out\b|\bsent away\b|\bkicked out\b|\bcast out\b|\bdeport\w*", "exile relegated relegatio"),
     (r"\bdied\b|\bdeath\b|\bdie\b|\bburied\b", "died death"),
     (r"\bwhy (?:did|were|was) (?:you|augustus|the emperor)", "reason cause crime poem mistake"),
+    (r"\bcame after\b|\bcomes after\b|\bwrite after\b|\bwrote after\b|\bnext\b|\bfollow(?:ed|ing)? (?:it|that|up)\b|\bafter the\b", "followed"),
 ]
 
 
@@ -277,6 +278,8 @@ def stem(w: str) -> str:
         w = w[:-2]
     elif len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
         w = w[:-1]
+    if len(w) > 6 and w.endswith("ful"):
+        w = w[:-3]                                # successful -> success
     if len(w) > 6 and w.endswith("ion"):
         w = w[:-3]
     if len(w) > 4 and w.endswith("e"):
@@ -309,10 +312,13 @@ class Hit:
     matched: list[str]
     specific: float             # idf of the best matching term (high = a rare, telling word)
     title_hits: int = 0         # how many query terms appear in the entry's title / tags
+    work_ok: bool = False       # a note titled with the very work the question is about
 
     def ok(self, min_cov: float = 0.5, min_specific: float = 4.0, min_score: float = 4.0) -> bool:
         """Is this hit good enough to show the model?  Poems need two different telling words to match (one shared
         word in four lines is usually chance); titled entries (notes, stats, myths) also count a title match."""
+        if self.work_ok and self.score >= min_score:
+            return True
         if self.score < min_score or self.coverage < min_cov:
             return False
         if self.entry.kind.startswith("poem"):
@@ -335,7 +341,7 @@ class Library:
         for i, e in enumerate(entries):
             fields = {
                 "title": terms(f"{e.title} {e.cite} {' '.join(e.tags)}"),
-                "text": terms(e.body) + [latinize(t) for t in terms(e.body) if latinize(t) != t],
+                "text": terms(e.body + ("" if e.kind.startswith("poem") else " " + " ".join(e.q))) + [latinize(t) for t in terms(e.body) if latinize(t) != t],
                 "gloss": terms(e.gloss),
             }
             for f, toks in fields.items():
@@ -481,7 +487,10 @@ class Library:
                 continue
             m = sorted(matched[i], key=lambda t: -self.idf(t))
             th = sum(1 for t in m if i in self.post["title"].get(t, {}))
-            out.append(Hit(self.entries[i], scores[i], sum(self.idf(t) for t in m) / total, m, self.idf(m[0]), th))
+            h = Hit(self.entries[i], scores[i], sum(self.idf(t) for t in m) / total, m, self.idf(m[0]), th)
+            if no_poems and th and self.entries[i].kind in ("fact", "opinion", "note", "doc") and any(re.search(pat, self.entries[i].title or "", re.I) for pat, _ in WORK_ALIASES):
+                h.work_ok = True                                   # "Was your Amores successful?" -> the note called "Amores"
+            out.append(h)
             if len(out) >= k:
                 break
         if about_him:                                              # his own life: the poems where he speaks about it come after any strong match

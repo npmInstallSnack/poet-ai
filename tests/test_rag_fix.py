@@ -427,3 +427,17 @@ def test_an_unrequested_pasted_poem_is_swapped_for_what_it_means():
     gen = {"text": BARE}
     out = explain.add_gist(_Explainer(reply), [h], BARE, {}, gen, question="show me the lines of the Tristia")
     assert out.startswith(BARE) and "**What it says:**" in out                 # asked for the words: keep them, explain underneath
+
+
+def test_a_note_about_the_work_beats_hundreds_of_its_poem_passages():
+    notes = [L.Entry(id="n1", kind="fact", title="Early success", text="My first work, the Amores, had an immediate success and was followed by the Heroides.",
+                     q=["What did you write after the Amores?"]),
+             L.Entry(id="n2", kind="fact", title="Amores", text="The Amores was my first published work.", tags=["amores"])]
+    poems = [L.Entry(id=f"p{i}", kind="poem_lat", title=f"Amores 1.{i}", cite=f"Amores 1.{i}, lines 1-4", lat=f"amor amores puella carmen {i}") for i in range(40)]
+    filler = [L.Entry(id=f"f{i}", kind="fact", title=f"Topic {i}", text=f"unrelated matter number {i} about wine, roads and weather") for i in range(80)]
+    lb = L.Library(notes + poems + filler)
+    for q in ("Was your amores successful?", "what came after amores?"):
+        got = lb.retrieve_many(q, k=3)
+        assert got and all(not h.entry.kind.startswith("poem") for h in got), q
+    assert {h.entry.id for h in lb.retrieve_many("what came after amores?", k=3)} >= {"n1"}
+    assert L.stem("successful") == L.stem("success")

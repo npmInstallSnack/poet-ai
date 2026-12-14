@@ -101,7 +101,7 @@ def _user(entry, gloss_words: int = 45) -> str:
     return "\n".join(parts)
 
 
-def gist(model, entry, s: dict, on_text=None, cancelled=lambda: False) -> str:
+def gist(model, entry, s: dict, on_text=None, cancelled=lambda: False, max_new: int = 220) -> str:
     """The plain-English explanation of `entry`, or '' if the model gave nothing usable."""
     from .deepthink import is_junk
     plain = model
@@ -110,7 +110,7 @@ def gist(model, entry, s: dict, on_text=None, cancelled=lambda: False) -> str:
             plain = model.plain()                      # the Ovid fine-tune answers in persona; the plain Qwen follows the instruction
         except Exception:
             plain = model
-    out = plain.complete(GIST_SYSTEM, [(_user(entry), None)], s, on_text, cancelled, 220, 0.25).strip()
+    out = plain.complete(GIST_SYSTEM, [(_user(entry), None)], s, on_text, cancelled, max_new, 0.25).strip()
     out = re.sub(r"^\s*(?:\*\*)?(?:in plain english|what it says|explanation)\s*:?\s*(?:\*\*)?\s*", "", out, flags=re.I)
     if cancelled() or len(out.split()) < 8 or is_junk(out) or re.search(r"\bI (?:cannot|can't|am unable)\b", out[:120], re.I):
         return ""
@@ -147,3 +147,34 @@ def add_gist(model, hits, text: str, s: dict, gen: dict, cancelled=lambda: False
     final = f"{base}\n\n{LEAD}{g}"
     gen["text"] = final
     return final
+
+
+def latin_only(entry) -> bool:
+    return entry.kind.startswith("poem") and bool(entry.lat) and not entry.eng
+
+
+def plain_notes(model, hits, s: dict, cancelled=lambda: False, limit: int = 3) -> str:
+    """A short plain-English reading of the Latin-only passages among `hits`, to sit under the notes.  A 3B model can't
+    really read Latin and fills the gap with inventions; this gives deep think something true to build on.  '' if none."""
+    lines = []
+    for h in hits:
+        if len(lines) >= limit or cancelled():
+            break
+        e = h.entry
+        if not latin_only(e):
+            continue
+        try:
+            g = gist(model, e, s, None, cancelled, 110)
+        except Exception:
+            g = ""
+        if g:
+            lines.append(f"- {e.cite or e.title}: {g}")
+    if not lines:
+        return ""
+    works = []
+    for h in hits:
+        w = work_of(h.entry)
+        if w and w in WORKS and f"{w}: " not in "".join(works):
+            works.append(f"{w}: {WORKS[w]}.")
+    head = ("About the works: " + " ".join(works) + "\n") if works else ""
+    return head + "In plain English, what the Latin passages above say (a reader's summary of exactly those lines):\n" + "\n".join(lines)

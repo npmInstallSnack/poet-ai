@@ -62,6 +62,12 @@ def personal(query: str) -> bool:
     return bool(_YOU.search(query) and _LIFE.search(query) and not _STORY_WORK.search(query))
 
 
+def off_topic(e: "Entry", question: str) -> bool:
+    """For a question about Ovid's own life, a dictionary entry about some other figure (Sappho, Assaracus ...) is noise unless
+    the question names it."""
+    return e.kind == "myth" and personal(question) and (e.title or "").lower() not in question.lower()
+
+
 def story_poem(e: "Entry") -> bool:
     """A passage from a poem whose speakers are characters (Metamorphoses, Amores, Ars Amatoria ...), not Ovid about himself."""
     return e.kind.startswith("poem") and not AUTOBIOGRAPHY.match(e.cite or e.title or "")
@@ -491,7 +497,7 @@ class Library:
         for h in self.search(query, k=max(k * 3, 6), exclude=exclude):
             if len(out) >= k:
                 break
-            if h.entry.id != top.entry.id and h.ok() and h.score >= ratio * top.score and not (veto and h.entry.kind in ("stat", "myth") and self.persona_like(query)):
+            if h.entry.id != top.entry.id and h.ok() and not off_topic(h.entry, query) and h.score >= ratio * top.score and not (veto and h.entry.kind in ("stat", "myth") and self.persona_like(query)):
                 out.append(h)
         return out
 
@@ -534,7 +540,7 @@ class Library:
         scored: dict[str, tuple[float, Hit]] = {}
         for q, wt in queries:
             for r in self.search(q, k=6, exclude=have):
-                if r.entry.kind == "stat" or (about_him and story_poem(r.entry)) or r.coverage < 0.5 or (wt < 1 and not (r.title_hits or r.entry.kind.startswith("poem"))):
+                if r.entry.kind == "stat" or off_topic(r.entry, question) or (about_him and story_poem(r.entry)) or r.coverage < 0.5 or (wt < 1 and not (r.title_hits or r.entry.kind.startswith("poem"))):
                     continue
                 sc = wt * r.score
                 if r.entry.id not in scored or scored[r.entry.id][0] < sc:

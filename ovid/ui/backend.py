@@ -311,6 +311,15 @@ class Engine:
                             gen["note"]["text"] = note_text
                             gen["note"]["also"] = gen["note"].get("also", []) + [{"head": r.entry.head, "kind": r.entry.kind, "source": r.entry.source, "body": r.entry.note(), "related": True} for r in keep]
                     deep_note = join_notes(hits + (keep if hit and lib is not None else []), labeled=True) if hit else None
+                    if deep_note and s.get("explain_quotes", True):         # the 3B can't read Latin: give it a true English reading first
+                        try:
+                            from .. import explain
+                            pn = explain.plain_notes(model, hits, s, lambda: self._cancel)
+                        except Exception:
+                            pn = ""
+                        if pn:
+                            deep_note += "\n\n---\n" + pn
+                            gen["_ctx"] = (gen.get("_ctx") or "") + " " + pn
                     seen = {h.entry.id for h in hits + (keep if hit and lib is not None else [])}
                     text = deepthink.run(model, history, line, deep_note, s, gen, lambda: self._cancel, lib=lib, seen=seen)
                     read = gen.pop("_read", None) or []                 # entries it looked up itself while thinking

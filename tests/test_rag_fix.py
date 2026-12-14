@@ -377,3 +377,17 @@ def test_story_passages_are_explained_as_a_story_not_as_ovid_speaking():
     e = L.Entry(id="s", kind="poem_eng", title="Metamorphoses 1", cite="Metamorphoses 1, lines 480-486 (English translation)", eng=DAPHNE)
     u = explain._user(e)
     assert "said by a character in the story" in u and "epic poem in fifteen books" in u and "Daphne" in u and "Ovid speaks here" not in u
+
+
+def test_life_questions_drop_unrelated_dictionary_entries_and_deep_think_gets_english():
+    lib = L.load()
+    q = "how could have your father's view of your poetry shaped your poems?"
+    hits = lib.retrieve_many(q, k=6)
+    assert hits and not [h for h in hits if h.entry.kind == "myth"]
+    assert not [r for r in lib.related(hits, n=6, question=q) if r.entry.kind == "myth"]
+    named = lib.retrieve_many("Tell me about Sappho", k=3)
+    assert any(h.entry.title == "Sappho" for h in named)                       # named figures still come through
+    m = _Explainer("Here my father asks why I chase a useless pursuit, since Homer left no wealth, and I was moved by his words.")
+    pn = explain.plain_notes(m, hits, {"deep_base": True})
+    assert "Tristia" in pn and "plain English" in pn and "useless pursuit" in pn and len(m.calls) <= 3
+    assert explain.plain_notes(_Explainer(""), hits, {}) == ""

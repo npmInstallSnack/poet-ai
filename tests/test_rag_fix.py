@@ -391,3 +391,16 @@ def test_life_questions_drop_unrelated_dictionary_entries_and_deep_think_gets_en
     pn = explain.plain_notes(m, hits, {"deep_base": True})
     assert "Tristia" in pn and "plain English" in pn and "useless pursuit" in pn and len(m.calls) <= 3
     assert explain.plain_notes(_Explainer(""), hits, {}) == ""
+
+
+def test_deep_think_never_keeps_the_models_own_latin_or_translation():
+    from ovid import quotes
+    note = "Tristia 4.10, lines 5-6\nediturs hinc ego sum nec non ut tempora noris cum cecidit fato consul uterque pari"
+    t = ('My father spoke to me. As seen in Tristia 4.10, lines 1-4, I say, "hinc ego sum nec non ut tempora noris cum cecidit fato consul uterque pari." '
+         '[I am now edited.] These lines show the impact of his words. I kept writing anyway.')
+    found = quotes.audit(t, note, "q", (), latin=True)
+    assert [p["why"] for p in found] == ["latin"]
+    out = quotes.scrub(t, found)
+    assert "hinc ego" not in out and "These lines" not in out and out.startswith("My father spoke to me.") and out.endswith("I kept writing anyway.")
+    assert "can't be trusted" in quotes.describe(found)[0]
+    assert quotes.audit(t, note, "q", ()) == [] and not quotes.latin_ish("my father said that I should not write poems at all")

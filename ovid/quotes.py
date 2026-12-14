@@ -60,8 +60,24 @@ def _sentence_of(text: str, start: int, end: int) -> tuple[int, int]:
     return a, b
 
 
-def audit(text: str, notes: str | None, question: str = "", history=()) -> list[dict]:
-    """-> [{"quote", "why": "not in notes" | "story poem", "span": (start, end)}], in order of appearance."""
+_EN = set("the and of to a an in is i my you that it was for with as he his not but be on are this by me your have had from at or so we".split())
+
+
+_LAT_END = re.compile(r"(?:us|um|ae|am|em|is|os|as|es|em|ibus|que|ne|at|ant|ent|unt|it|ut|or|ur|ere|are|ire|a|o|i|e|u)$")
+
+
+def latin_ish(q: str) -> bool:
+    """Is this quotation (probably) Latin, not English?  Few of its words are common English words."""
+    ws = re.findall(r"[a-zà-ÿ]+", q.lower())
+    if len(ws) < MIN_WORDS or sum(w in _EN for w in ws) / len(ws) >= 0.08:
+        return False
+    return sum(bool(_LAT_END.search(w)) for w in ws) / len(ws) >= 0.4      # ...and they end the way Latin words do
+
+
+def audit(text: str, notes: str | None, question: str = "", history=(), latin: bool = False) -> list[dict]:
+    """-> [{"quote", "why": "not in notes" | "story poem" | "latin", "span": (start, end)}], in order of appearance.
+    With latin=True any Latin the writer quotes is flagged too, even if it is copied from the notes: a small model that copies
+    Latin also translates it in its own words, and gets it wrong."""
     if not text:
         return []
     chunks = _chunks(notes or "")
@@ -70,6 +86,9 @@ def audit(text: str, notes: str | None, question: str = "", history=()) -> list[
     for m in _QUOTE.finditer(text):
         q = m.group(1)
         if len(q.split()) < MIN_WORDS:
+            continue
+        if latin and latin_ish(q):
+            out.append({"quote": q, "why": "latin", "span": _sentence_of(text, m.start(), m.end())})
             continue
         frags = _fragments(q) or [_norm(q)]
         owner = None
@@ -94,6 +113,9 @@ def _is_story(head: str) -> bool:
     return bool(re.search(r"\blines?\b|\(English translation\)|\(Latin and English\)", head)) and not AUTOBIOGRAPHY.match(head)
 
 
+_ORPHAN = re.compile(r"\s*(?:These|This|Those|The)\s+(?:lines?|quot\w+|passages?|verses?|words|couplets?)\b[^.!?\n]*[.!?]")
+
+
 def scrub(text: str, problems: list[dict]) -> str:
     """The answer without the sentences that carry a bad quotation."""
     if not problems:
@@ -108,6 +130,9 @@ def scrub(text: str, problems: list[dict]) -> str:
             continue
         keep.append(text[pos:a])
         pos = b
+        m = _ORPHAN.match(text, pos)                    # "These lines show ..." now points at nothing
+        if m:
+            pos = m.end()
     keep.append(text[pos:])
     out = "".join(keep)
     out = re.sub(r"[ \t]{2,}", " ", out)
@@ -121,5 +146,6 @@ def describe(problems: list[dict]) -> list[str]:
     for p in problems:
         q = p["quote"].strip()
         q = q if len(q) <= 60 else q[:57].rstrip() + "..."
-        out.append(f"“{q}” ({'not in my notes' if p['why'] == 'not in notes' else 'from a story, not about my own life'})")
+        why = {"not in notes": "not in my notes", "latin": "my own Latin and translation can't be trusted"}.get(p["why"], "from a story, not about my own life")
+        out.append(f"“{q}” ({why})")
     return out

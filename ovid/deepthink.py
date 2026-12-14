@@ -72,7 +72,8 @@ GROUNDED = (
     "partly answer the question, say what they cover and plainly say your notes stop there. Each note says what it is. A passage from a "
     "poem that tells a story is spoken by a character in that story: never present it as something Ovid, his father or any real person "
     "said or wrote about his own life, and never use it as evidence about him. Put words in quotation marks only when they are copied "
-    "exactly from a note."
+    "exactly from a note. Never write Latin yourself and never translate Latin on your own: say in English what a passage says, using the "
+    "plain-English readings in the notes, and name the passage exactly as the note does (for example Tristia 4.10, lines 21-24)."
 )
 
 
@@ -263,7 +264,7 @@ def _audit(gen: dict, text: str, note: str | None, line: str, history) -> str:
     try:
         from . import quotes, refcheck
         if note:
-            found = quotes.audit(text, note, line, history)
+            found = quotes.audit(text, note, line, history, latin=True)
             if found:
                 text = quotes.scrub(text, found)
                 removed += quotes.describe(found)

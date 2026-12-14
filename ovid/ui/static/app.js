@@ -275,7 +275,7 @@ function renderMessage(m, i, last) {
   if (m.removed && m.removed.length) col.append(removedChip(m.removed));
   if (m.proofread && m.proofread.length) col.append(h('div', { class: 'qchips' }, h('div', { class: 'qchip verified', title: 'The profreader fixed these spellings while the answer was written.' }, icon('check'), h('b', {}, `Fixed ${m.proofread.length} spelling${m.proofread.length > 1 ? 's' : ''}`), h('span', { class: 'q' }, m.proofread.slice(0, 6).join(', ')))));
   if (m.facts && m.facts.length) col.append(factChip(m.facts));
-  if (!pending && m.text && !m.error && S.settings.atlas !== false) { const slot = h('div', { class: 'atlas-slot' }); col.append(slot); fillAtlas(slot, m.text); }
+  if (!pending && m.text && !m.error && S.settings.atlas !== false) { const slot = h('div', { class: 'atlas-slot' }); col.append(slot); fillAtlas(slot, m.text, (S.chat && S.chat.messages[i - 1] && S.chat.messages[i - 1].text) || ''); }
   if (!pending) {
     const sp = actionBtn('speaker', 'Read aloud', () => toggleSpeak(i, m.text), 'speak'); sp.dataset.i = i;
     const acts = h('div', { class: 'actions' }, actionBtn('copy', 'Copy', () => copyText(m.text)), sp);

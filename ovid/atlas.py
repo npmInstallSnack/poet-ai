@@ -119,7 +119,23 @@ def _year_label(y: int, approx: bool) -> str:
     return ("c. " if approx else "") + (f"{-y} BC" if y < 0 else f"AD {y}")
 
 
-def atlas(text: str) -> dict:
+_ASKS_WHERE = re.compile(r"\b(?:where|when|map|timeline|travel\w*|journey\w*|route|born|birth|city|town|place|located|sail\w*|road|distance|how far|"
+                         r"exile\w*|banish\w*|relegat\w*|died|death|year|date|century|era|geograph\w*|east|west|north|south)\b", re.I)
+
+
+def worth_showing(dates: list, place_ids: list, text: str, question: str = "") -> bool:
+    """A map under every answer that happens to name the Black Sea once is noise.  Show it when the answer is really about
+    places or dates (two or more places, or a place with a date, or two dates), or when the question asked where or when."""
+    if not (dates or place_ids):
+        return False
+    if question and _ASKS_WHERE.search(question):
+        return True
+    if len(place_ids) >= 2 or len(dates) >= 2 or (dates and place_ids):
+        return True
+    return False
+
+
+def atlas(text: str, question: str = "") -> dict:
     """-> {"has": bool, "dates": [...], "places": [...], "events": [...all...], "all_places": [...all...], "map": {...}}"""
     dates = find_dates(text)
     located = locate(text)
@@ -149,7 +165,7 @@ def atlas(text: str) -> dict:
         places.append({"id": p[0], "name": p[1], "lat": p[2], "lon": p[3], "caption": p[4], "mentioned": p[0] in lit, "via": via_of.get(p[0]),
                        "x": round(_x(p[3]), 1), "y": round(_y(p[2]), 1)})
     mentioned_places = [p for p in places if p["mentioned"]]
-    return {"has": bool(dates or place_ids), "has_dates": bool(dates), "dates": dates, "places": mentioned_places, "events": all_events, "all_places": places,
+    return {"has": worth_showing(dates, place_ids, text, question), "has_dates": bool(dates), "dates": dates, "places": mentioned_places, "events": all_events, "all_places": places,
             "map": {"w": MAP_W, "h": MAP_H, "land": [_poly(p) for p in LAND], "labels": _labels(), "rivers": [_line(r) for r in RIVERS],
                     "ridges": [[round(_x(lo), 1), round(_y(la), 1)] for lo, la in RIDGES], "grid": _grid()}}
 

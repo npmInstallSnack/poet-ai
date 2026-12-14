@@ -48,7 +48,7 @@ def test_atlas_finds_dates_places_and_all_the_major_events():
     assert by["birth"]["mentioned"] and by["exile"]["mentioned"] and not by["actium"]["mentioned"]
     assert any(e["kind"] == "mentioned" and e["year"] == -1180 for e in r["events"])          # a date that is not a known event still shows
     assert r["dates"][1]["caption"].startswith("Relegated") or "Tomis" in r["dates"][1]["caption"] or r["dates"][1]["caption"]
-    assert not atlas.atlas("Yes, I do.")["has"] and atlas.atlas("They sailed to Crete.")["has"]
+    assert not atlas.atlas("Yes, I do.")["has"] and atlas.atlas("They sailed to Crete.", "Where did they sail?")["has"] and not atlas.atlas("They sailed to Crete.")["has"]
     assert atlas.atlas("It was 2024 and I had 12 apples")["dates"] == []
 
 
@@ -661,7 +661,7 @@ def test_the_map_lights_only_places_the_answer_names_not_every_god_it_mentions()
     assert ids("Hector of the Trojans fell before Troy.") == {"troy": None}
     assert ids("Daedalus built the maze.") == {"crete": "Daedalus"}                                # a story link, labelled as one
     assert ids("A Roman poet, a Roman custom.") == {} and "rome" in ids("He lived in Rome.")
-    a = atlas.atlas("Hector fell before Troy.")
+    a = atlas.atlas("Hector fell before Troy.", "Where did Hector fall?")
     assert a["has"] and not a["has_dates"] and atlas.atlas("In 43 BC I was born.")["has_dates"]
 
 

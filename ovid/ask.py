@@ -22,9 +22,28 @@ _FOLLOW = re.compile(r"\b(cite|citation|sources?|references?|where (?:is|was|doe
                      r"translate (?:that|it|this)|what (?:does|did) (?:that|it|this) mean|say (?:that|it) in latin)\b", re.I)
 
 
+# "that", "this one", "in English", "tell me more": a question that only makes sense next to the last answer
+_DEIXIS = re.compile(r"\b(?:that|this|it|those|these|them|one|above|again)\b|\bin (?:english|latin|plain english|simple terms)\b|"
+                     r"\b(?:translat\w*|mean(?:s|ing)?|explain|elaborate|continue|go on|more|simpler|shorter|longer|rephrase|repeat|paraphrase)\b", re.I)
+
+
+def is_follow_up(history, line: str) -> bool:
+    """Is `line` about the previous answer (so it must be searched together with it)?"""
+    if not history or len(line.split()) > 12:
+        return False
+    if _FOLLOW.search(line):
+        return True
+    if not _DEIXIS.search(line):
+        return False
+    from .library import terms
+    names = re.findall(r"(?<![.!?]\s)(?<!^)\b[A-Z][a-z]{2,}", line)     # a name in the middle ("...like in Tomis?") is a new topic
+    return not names and len(terms(line, query=True)) <= 1      # "what is that in english", "tell me more about this one"
+
+
 def retrieval_query(history, line: str) -> str:
-    """"Cite a source for that" means nothing on its own: look up what Ovid just said, not the follow-up words."""
-    if history and len(line.split()) <= 12 and _FOLLOW.search(line):
+    """"Cite a source for that" or "what is that in English" means nothing on its own: look up what Ovid just said (and
+    the passage it quoted), not the follow-up words."""
+    if is_follow_up(history, line):
         return f"{history[-1][1]} {line}"
     return line
 

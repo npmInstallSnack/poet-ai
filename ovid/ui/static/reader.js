@@ -175,10 +175,10 @@ function scanLine(r, idx) {
 
 // ======================================================================== timeline and map
 const atlasCache = new Map();
-function getAtlas(text) { if (!atlasCache.has(text)) atlasCache.set(text, api('atlas', text)); return atlasCache.get(text); }
-async function fillAtlas(slot, text) {
+function getAtlas(text, q = '') { const k = q + '\u0001' + text; if (!atlasCache.has(k)) atlasCache.set(k, api('atlas', text, q)); return atlasCache.get(k); }
+async function fillAtlas(slot, text, q = '') {
   if (S.settings.atlas === false || !text || text.length < 8) return;
-  const a = await getAtlas(text); if (!a || !a.has || !slot.isConnected) return;
+  const a = await getAtlas(text, q); if (!a || !a.has || !slot.isConnected) return;
   slot.replaceChildren(atlasCard(a)); slot.classList.add('on');
 }
 let ATLAS_N = 0;
@@ -201,7 +201,7 @@ function tlPositions(evs) {                          // chronological and roughl
 }
 function atlasCard(a) {
   const uid = ++ATLAS_N, W = a.map.w, H = a.map.h, evs = a.events, byP = Object.fromEntries(a.all_places.map(p => [p.id, p]));
-  const card = h('div', { class: 'atlas open' });
+  const card = h('div', { class: 'atlas' });                // a dropdown: closed until you open it
   const nD = a.dates.length, nP = a.places.length;
   const head = h('button', { class: 'atlas-head', onclick: () => card.classList.toggle('open') }, icon('map'), h('b', {}, 'Timeline and map'),
     h('span', { class: 'atlas-sum' }, [nD ? `${nD} date${nD > 1 ? 's' : ''}` : '', nP ? `${nP} place${nP > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')), h('span', { class: 'chev' }, icon('chevron')));

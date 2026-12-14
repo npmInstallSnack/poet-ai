@@ -85,8 +85,19 @@ _CITE = re.compile(rf"\b({_WORK_NAMES})\s*(?:,|book|bk\.?|liber|\b)?\s*(\d+)(?:\
 _CITE_BOOK_OF = re.compile(rf"\bbook\s+(\d+)\s+of\s+(?:the\s+)?({_WORK_NAMES})\b", re.I)
 
 
+# Words people use for the same thing as the library's words (a note called "Relegatio, not exilium" answers "why were you banished").
+SYNONYMS = [
+    (r"\bbanish\w*|\bexpel\w*|\bdriven out\b|\bsent away\b|\bkicked out\b|\bcast out\b|\bdeport\w*", "exile relegated relegatio"),
+    (r"\bdied\b|\bdeath\b|\bdie\b|\bburied\b", "died death"),
+    (r"\bwhy (?:did|were|was) (?:you|augustus|the emperor)", "reason cause crime poem mistake"),
+]
+
+
 def add_work_names(query: str) -> str:
     """'what does Trista say about Tomis' -> '... Tristia': the real title is searched as well as what was typed."""
+    for pat, extra_words in SYNONYMS:
+        if re.search(pat, query, re.I):
+            query = f"{query} {extra_words}"
     extra = []
     for pat, name in WORK_ALIASES:
         if re.search(pat, query, re.I) and name.lower() not in query.lower():
@@ -361,6 +372,11 @@ class Library:
             pat = re.compile(rf"^{re.escape(work)}\s+{book}\.{poem}(?!\d)" if poem else rf"^{re.escape(work)}\s+{book}(?!\d)", re.I)
             found = [e for e in self.entries if e.kind.startswith("poem") and pat.match(e.title or "") and not (exclude and e.id in exclude)]
             want = {t for t in terms(f"{query} {context}", query=True) if t in self.df} - {stem(w) for w in work.lower().split()}
+            span = re.search(r"lines?\s+(\d+)\s*[-\u2013]\s*(\d+)", query, re.I)             # "Tristia 3.3, lines 37-40": those very lines
+            if span:
+                lo, hi = int(span.group(1)), int(span.group(2))
+                exact = [e for e in found if (m2 := re.search(r"lines?\s+(\d+)\s*[-\u2013]\s*(\d+)", e.cite or "")) and int(m2.group(1)) <= hi and int(m2.group(2)) >= lo]
+                found = exact or found
             def rank(ie):
                 i, e = ie
                 have = set(terms(e.body)) | set(terms(e.gloss))
@@ -538,7 +554,9 @@ class Library:
         """The best hit, only if it is good enough to be worth showing to the model.  Hits from poems, myths and stats
         are vetoed when the question is one the persona already answers well; your own notes are never vetoed."""
         hits = self.search(query, k=1, exclude=exclude)
-        if not hits or not hits[0].ok():
+        if not hits:
+            return None
+        if not hits[0].ok():
             return None
         if veto and hits[0].entry.kind in ("stat", "myth") + tuple(k for k in ("poem_lat", "poem_eng", "poem_pair")) \
                 and self.persona_like(query):

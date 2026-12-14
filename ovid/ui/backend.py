@@ -756,8 +756,8 @@ class Api:
         meter = meter if meter in ("auto", "hexameter", "pentameter", "elegiac") else "auto"
         return _scan.scan_text((text or "")[:4000], meter, bool(start_odd))
 
-    def atlas(self, text: str) -> dict:
-        return _atlas.atlas(text or "")
+    def atlas(self, text: str, question: str = "") -> dict:
+        return _atlas.atlas(text or "", question or "")
 
     # ------------------------------------------------------------------ your documents (PDF, Word, text) in the library
     def docs_list(self) -> list[dict]:

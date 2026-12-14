@@ -275,3 +275,33 @@ def test_a_typo_becomes_the_common_library_word_and_aliases_are_not_guessed_twic
     q, fixes = l.correct_query("what does Tristea say")
     assert "Tristia" in q and "tristem" not in q and fixes == []
     assert l.fuzzy("tristem") is None                            # already a word it knows
+
+
+# ---------------------------------------------------------------- follow-ups, synonyms, and when the map is worth showing
+def test_follow_ups_are_searched_with_the_last_answer_but_new_topics_are_not():
+    from ovid import ask
+    hist = [("tell me more", "In Tristia 3.3, lines 37-40 I wrote: tam procul ignotis igitur moriemur in oris", None)]
+    for q in ("what is that in english", "tell me more about this one", "translate that", "what does it mean?", "cite a source for that"):
+        assert ask.retrieval_query(hist, q).startswith("In Tristia 3.3"), q
+    for q in ("what is it like in Tomis?", "Who was Hector?", "How much of your poetry was written in exile?", "Tell me about Daphne and Apollo"):
+        assert ask.retrieval_query(hist, q) == q, q
+    assert ask.retrieval_query([], "what is that in english") == "what is that in english"
+
+
+def test_banished_finds_the_note_about_relegation_and_the_quoted_lines_are_the_ones_found():
+    l = L.Library([L.Entry(id="n", kind="fact", title="Relegatio, not exilium", text="Augustus relegated me. Relegation kept my citizenship and property.", group="G"),
+                   L.Entry(id="m", kind="poem_eng", title="Metamorphoses 11", cite="Metamorphoses 11, lines 647-651 (English translation)", eng="the banished nymph of the sea went home again")])
+    assert l.search("Why were you banished", k=2)[0].entry.id == "n"
+    l2 = L.Library([L.Entry(id=f"t{i}", kind="poem_lat", title="Tristia 3.3", cite=f"Tristia 3.3, lines {a}-{a + 3}", lat=f"verse number {i} about the shore") for i, a in enumerate((1, 37, 41))])
+    got = l2.by_cite("In Tristia 3.3, lines 37-40 I wrote: verse", k=3)
+    assert [h.entry.cite for h in got] == ["Tristia 3.3, lines 37-40"]
+
+
+def test_the_map_only_shows_when_the_answer_or_question_is_about_places_and_dates():
+    from ovid import atlas
+    assert atlas.atlas("The Epistulae ex Ponto (letters from the Black Sea), the Ibis and the Fasti.", "what did you do?")["has"] is False
+    assert atlas.atlas("I was born in Sulmo.", "Where were you born?")["has"] is True       # the question asked where
+    assert atlas.atlas("I was born in Sulmo.", "tell me about yourself")["has"] is False     # one place, no date, not asked
+    assert atlas.atlas("In AD 8 Augustus sent me to Tomis.", "")["has"] is True              # a date and a place
+    assert atlas.atlas("I went from Rome to Tomis.", "")["has"] is True                       # two places
+    assert atlas.atlas("Nothing here.", "where?")["has"] is False

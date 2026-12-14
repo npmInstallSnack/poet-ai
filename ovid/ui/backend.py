@@ -567,6 +567,9 @@ class Api:
         if g is None:
             return {"gen": None, "speaking": self._speaker.speaking()}
         out = dict(g)
+        if isinstance(out.get("text"), str):
+            from ..tidy import tidy
+            out["text"] = tidy(out["text"])
         if isinstance(g.get("thinking"), dict) and g["thinking"].get("active"):
             out["thinking"] = {**g["thinking"], "secs": round(time.time() - g["thinking"]["t0"], 1)}
         if g["done"] and not g.get("_saved"):
@@ -580,7 +583,8 @@ class Api:
             return
         m = chat["messages"][g["i"]]
         m.pop("pending", None)
-        m["text"] = g["text"] if not g["error"] else (g["text"] or "")
+        from ..tidy import tidy
+        m["text"] = tidy(g["text"]) if not g["error"] else tidy(g["text"] or "")
         m["error"] = g["error"]
         m["stopped"] = g["stopped"]
         m["note"] = g["note"]

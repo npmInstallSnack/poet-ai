@@ -441,3 +441,10 @@ def test_a_note_about_the_work_beats_hundreds_of_its_poem_passages():
         assert got and all(not h.entry.kind.startswith("poem") for h in got), q
     assert {h.entry.id for h in lb.retrieve_many("what came after amores?", k=3)} >= {"n1"}
     assert L.stem("successful") == L.stem("success")
+
+
+def test_from_my_notes_is_never_shown():
+    from ovid.tidy import tidy
+    assert tidy("From my notes: Amores 1.2, lines 5-8:\n\nNam puto") == "Amores 1.2, lines 5-8:\n\nNam puto"
+    assert tidy("Sure. from my notes, he left.") == "Sure. he left."
+    assert tidy("From my no") == "" and tidy("From my") == "" and tidy("Fine answer.") == "Fine answer."
